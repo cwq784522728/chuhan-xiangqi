@@ -1103,7 +1103,7 @@
 
     if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
     onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
-      onState: (st) => {
+      onStatusChange: (st) => {
         onlineConnected = st === 'connected';
         $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');

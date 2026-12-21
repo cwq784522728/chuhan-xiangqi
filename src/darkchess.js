@@ -674,15 +674,15 @@
     playSound('lose');
   });
 
-  // 好友联机基础接入
-  $('btn-online-create').addEventListener('click', () => {
+  // 好友联机完整接入（建房 / 加入 / 复制邀请链接 / URL 自动进房）
+  function joinOnlineRoom(code, isHost) {
     if (!root.XiangqiOnline) { setCoach('联机模块未加载。'); return; }
-    const code = root.XiangqiOnline.generateRoomCode ? root.XiangqiOnline.generateRoomCode() : Math.random().toString(36).slice(2, 8).toUpperCase();
     onlineRoomCode = code;
-    myOnlineTurn = 0;
+    myOnlineTurn = isHost ? 0 : 1;
     $('online-lobby').classList.add('hidden');
     $('online-room-box').classList.remove('hidden');
     $('online-code-display').textContent = code;
+    $('online-status-pill').textContent = '连接中…';
     onlineClient = root.XiangqiOnline.createClient({
       roomCode: code,
       onStatus: (st) => {
@@ -691,18 +691,61 @@
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
       },
       onMessage: (msg) => {
-        if (msg && msg.type === 'action' && msg.action) executeAction(msg.action, true);
+        if (!msg) return;
+        if (msg.type === 'init' && msg.board) {
+          state = cloneState(msg.board);
+          render();
+        } else if (msg.type === 'action' && msg.action) {
+          executeAction(msg.action, true);
+        }
       },
     });
+    if (isHost) {
+      setTimeout(() => {
+        if (onlineClient && onlineConnected) onlineClient.send({ type: 'init', board: state });
+      }, 600);
+    }
+  }
+
+  $('btn-online-create').addEventListener('click', () => {
+    const code = root.XiangqiOnline && root.XiangqiOnline.generateRoomCode
+      ? root.XiangqiOnline.generateRoomCode()
+      : Math.random().toString(36).slice(2, 8).toUpperCase();
+    joinOnlineRoom(code, true);
   });
+
+  $('btn-online-join').addEventListener('click', () => {
+    const code = ($('online-room-input').value || '').trim().toUpperCase();
+    if (code.length < 4) { setCoach('请输入有效的房间号。'); return; }
+    joinOnlineRoom(code, false);
+  });
+
+  $('btn-online-copy').addEventListener('click', () => {
+    if (!onlineRoomCode) return;
+    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCoach('邀请链接已复制：' + url);
+  });
+
   $('btn-online-leave').addEventListener('click', () => {
     if (onlineClient && onlineClient.close) onlineClient.close();
     onlineClient = null;
+    onlineRoomCode = null;
     onlineConnected = false;
     $('online-room-box').classList.add('hidden');
     $('online-lobby').classList.remove('hidden');
     $('nav-online-dot').classList.add('hidden');
   });
+
+  // URL 带 ?room=XXXXXX 时自动切换到联机模式并进房
+  const urlRoom = new URLSearchParams(location.search).get('room');
+  if (urlRoom) {
+    const tab = document.querySelector('.mode-tab[data-mode="online"]');
+    if (tab) tab.click();
+    joinOnlineRoom(urlRoom.trim().toUpperCase(), false);
+  }
 
   render();
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -95,6 +95,112 @@ button, select, textarea {
   gap: 10px;
 }
 
+/* ---------- 四棋合集统一顶栏 ---------- */
+.game-hub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.hub-brand {
+  font-family: "KaiTi", "STKaiti", "Songti SC", serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: var(--accent-gold);
+}
+
+.hub-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hub-link {
+  text-decoration: none;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--bg-card);
+  transition: all 0.16s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hub-link:hover {
+  color: var(--text-primary);
+  background: var(--bg-card-hover);
+  border-color: var(--border-strong);
+}
+
+.hub-link.active {
+  color: #1f1306;
+  background: linear-gradient(135deg, #e8aa3d, #cf8f24);
+  border-color: #f3c46c;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(232, 170, 61, 0.3);
+}
+
+/* 国际象棋升变选择条 */
+.promo-overlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--bg-surface-strong);
+  border: 2px solid var(--accent-gold);
+  border-radius: 14px;
+  padding: 14px 18px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  z-index: 30;
+  text-align: center;
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.promo-overlay.visible {
+  display: flex;
+}
+
+.promo-choices {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.promo-btn {
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-card);
+  font-size: 32px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.promo-btn:hover {
+  background: var(--accent-gold-bg);
+  border-color: var(--accent-gold);
+  transform: translateY(-2px);
+}
+
 /* ---------- 顶部导航栏 ---------- */
 .topbar {
   display: flex;

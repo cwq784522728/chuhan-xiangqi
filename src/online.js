@@ -189,6 +189,7 @@
     constructor(options) {
       const opts = options || {};
       this.peerId = opts.peerId || getOrCreatePeerId();
+      this.topicPrefix = opts.topicPrefix || TOPIC_PREFIX;
       this.serverIndex = opts.serverIndex || 0;
       this.wsImpl = opts.WebSocketImpl || (typeof WebSocket !== 'undefined' ? WebSocket : null);
 
@@ -234,7 +235,7 @@
         this.serverIndex = 0;
       }
       this.role = role || 'guest';
-      this.topic = TOPIC_PREFIX + this.roomCode;
+      this.topic = this.topicPrefix + this.roomCode;
       this.manualClose = false;
       this.reconnectAttempt = 0;
       this.seenMsgIds.clear();

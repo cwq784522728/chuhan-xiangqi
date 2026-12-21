@@ -575,27 +575,37 @@
   let aiTimer = null;
   let soundEnabled = true;
 
+  const soundEngine = root.XiangqiSound ? new root.XiangqiSound() : null;
+
   // 联机状态
   let onlineClient = null;
   let onlineRoomCode = null;
   let onlineHostSide = WHITE;
   let myOnlineSide = WHITE;
   let onlineConnected = false;
+  let onlinePeerConnected = false;
+  let onlineRound = 1;
+  let onlineHbTimer = null;
+  let onlineHelloTimer = null;
 
   function playSound(type) {
-    if (!soundEnabled) return;
-    if (root.XiangqiSound && typeof root.XiangqiSound.play === 'function') {
-      root.XiangqiSound.play(type);
-    }
+    if (!soundEnabled || !soundEngine) return;
+    if (type === 'select') soundEngine.playSelect();
+    else if (type === 'move') soundEngine.playMove();
+    else if (type === 'capture') soundEngine.playCapture();
+    else if (type === 'check') soundEngine.playCheck();
+    else if (type === 'hint') soundEngine.playHint();
+    else if (type === 'win') soundEngine.playWin();
+    else if (type === 'lose') soundEngine.playLose();
   }
 
-  function showStamp(text) {
+  function showStamp(text, variant) {
     const el = $('stamp-badge');
     if (!el) return;
     el.textContent = text;
-    el.classList.remove('show');
+    el.className = 'stamp-badge type-' + (variant || 'capture');
     void el.offsetWidth;
-    el.classList.add('show');
+    el.classList.add('animate');
   }
 
   function setCoach(text) {
@@ -1088,35 +1098,120 @@
     });
   });
 
-  function setupOnlineRoom(roomCode, isHost) {
+  function setupOnlineRoom(roomCode, isHost, sv, hasExplicitSv) {
     if (!root.XiangqiOnline || !root.XiangqiOnline.XiangqiOnlineClient) {
       setCoach('联机模块未加载，请检查 src/online.js。');
       return;
     }
     onlineRoomCode = roomCode;
     myOnlineSide = isHost ? onlineHostSide : -onlineHostSide;
+    onlinePeerConnected = false;
+    onlineRound = 1;
+    clearInterval(onlineHbTimer);
+    clearInterval(onlineHelloTimer);
     $('online-lobby').classList.add('hidden');
     $('online-room-box').classList.remove('hidden');
     $('online-code-display').textContent = roomCode;
-    $('online-status-pill').textContent = '连接中…';
+    $('online-status-pill').textContent = '🟡 连接中…';
+    $('online-status-pill').className = 'online-status-pill waiting';
 
     if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
+    const sendSync = () => {
+      if (!onlineClient || !onlineConnected) return;
+      onlineClient.send('sync', {
+        round: onlineRound,
+        hostSide: onlineHostSide,
+        moves: history.map((h) => ({ from: h.move.from, to: h.move.to, promo: h.move.promo || 0 })),
+      });
+    };
+    const replayMoves = (moves) => {
+      state = createInitialState();
+      history = [];
+      lastMove = null;
+      for (const mv of moves) {
+        const legal = generateLegalMoves(state);
+        const found = legal.find((x) => x.from === mv.from && x.to === mv.to && (x.promo || 0) === (mv.promo || 0));
+        if (!found) break;
+        const san = toSAN(state, found);
+        const prev = state;
+        state = makeMove(state, found);
+        history.push({ state: prev, move: found, san });
+        lastMove = found;
+      }
+      render();
+    };
     onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
+      topicPrefix: 'chuhan-chess-v1/room/',
       onStatusChange: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
-        $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
+        if (!onlineConnected) {
+          $('online-status-pill').textContent = st === 'reconnecting' ? '🟡 重连中…' : '🟡 连接中…';
+          $('online-status-pill').className = 'online-status-pill waiting';
+          return;
+        }
+        if (isHost) {
+          $('online-status-pill').textContent = onlinePeerConnected ? '🟢 好友已进房' : '🟡 等待好友加入';
+          $('online-status-pill').className = 'online-status-pill ' + (onlinePeerConnected ? 'ready' : 'waiting');
+        } else {
+          $('online-status-pill').textContent = onlinePeerConnected ? '🟢 好友已就绪' : '🟡 正在握手…';
+          $('online-status-pill').className = 'online-status-pill ' + (onlinePeerConnected ? 'ready' : 'waiting');
+          const sendHello = () => { if (onlineClient && onlineConnected && !onlinePeerConnected) onlineClient.send('hello', {}); };
+          sendHello();
+          clearInterval(onlineHelloTimer);
+          onlineHelloTimer = setInterval(sendHello, 1800);
+        }
+        clearInterval(onlineHbTimer);
+        onlineHbTimer = setInterval(() => {
+          if (onlineClient && onlineConnected) onlineClient.send('hb', { round: onlineRound, ply: history.length });
+        }, 3000);
       },
       onMessage: (msg) => {
-        if (msg && msg.type === 'move') {
+        if (!msg) return;
+        if (msg.type === 'hello') {
+          const first = !onlinePeerConnected;
+          onlinePeerConnected = true;
+          clearInterval(onlineHelloTimer);
+          $('online-status-pill').textContent = '🟢 好友已进房';
+          $('online-status-pill').className = 'online-status-pill ready';
+          if (first) { showStamp('好友进房', 'win'); playSound('hint'); }
+          if (isHost) sendSync();
+        } else if (msg.type === 'sync' && Array.isArray(msg.moves)) {
+          const first = !onlinePeerConnected;
+          onlinePeerConnected = true;
+          clearInterval(onlineHelloTimer);
+          $('online-status-pill').textContent = '🟢 联机对弈中';
+          $('online-status-pill').className = 'online-status-pill ready';
+          if (first) { showStamp('已入座', 'win'); playSound('hint'); }
+          if (!isHost && msg.hostSide) {
+            myOnlineSide = -msg.hostSide;
+            flipped = (myOnlineSide === BLACK);
+          }
+          if ((msg.round || 1) > onlineRound || msg.moves.length > history.length) {
+            onlineRound = msg.round || 1;
+            replayMoves(msg.moves);
+          }
+        } else if (msg.type === 'sync_req') {
+          sendSync();
+        } else if (msg.type === 'hb') {
+          if (!onlinePeerConnected) { onlinePeerConnected = true; clearInterval(onlineHelloTimer); $('online-status-pill').textContent = '🟢 联机对弈中'; $('online-status-pill').className = 'online-status-pill ready'; }
+          if ((msg.round || 1) > onlineRound || ((msg.round || 1) === onlineRound && (msg.ply || 0) > history.length)) onlineClient.send('sync_req', {});
+          else if ((msg.round || 1) < onlineRound || ((msg.round || 1) === onlineRound && (msg.ply || 0) < history.length)) sendSync();
+        } else if (msg.type === 'move') {
           const legal = generateLegalMoves(state);
           const m = legal.find((x) => x.from === msg.from && x.to === msg.to && (x.promo || 0) === (msg.promo || 0));
           if (m) executeMove(m, true);
+          else onlineClient.send('sync_req', {});
+        } else if (msg.type === 'leave') {
+          onlinePeerConnected = false;
+          $('online-status-pill').textContent = '🔴 好友已退出';
+          $('online-status-pill').className = 'online-status-pill warn';
+          showStamp('对手退出', 'check');
+          setCoach('⚠️ 好友已退出房间。');
         }
       },
     });
-    onlineClient.connectRoom(roomCode, isHost ? 'host' : 'guest');
+    onlineClient.connectRoom(roomCode, isHost ? 'host' : 'guest', sv || 0, !!hasExplicitSv);
     resetGame(false);
   }
 
@@ -1124,27 +1219,55 @@
     const code = root.XiangqiOnline && root.XiangqiOnline.generateRoomCode
       ? root.XiangqiOnline.generateRoomCode()
       : Math.random().toString(36).slice(2, 8).toUpperCase();
-    setupOnlineRoom(code, true);
+    setupOnlineRoom(code, true, 0, false);
   });
   $('btn-online-join').addEventListener('click', () => {
     const code = ($('online-room-input').value || '').trim().toUpperCase();
     if (code.length < 4) { setCoach('请输入有效的房间号。'); return; }
-    setupOnlineRoom(code, false);
+    setupOnlineRoom(code, false, 0, false);
   });
   $('btn-online-leave').addEventListener('click', () => {
-    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect();
+    clearInterval(onlineHbTimer);
+    clearInterval(onlineHelloTimer);
+    if (onlineClient) {
+      if (onlineConnected && onlineClient.send) onlineClient.send('leave');
+      if (onlineClient.disconnect) onlineClient.disconnect();
+    }
     onlineClient = null;
     onlineConnected = false;
+    onlinePeerConnected = false;
     $('online-room-box').classList.add('hidden');
     $('online-lobby').classList.remove('hidden');
     $('nav-online-dot').classList.add('hidden');
   });
   $('btn-online-copy').addEventListener('click', () => {
     if (!onlineRoomCode) return;
-    const url = location.href.split('?')[0] + '?room=' + onlineRoomCode;
-    if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
-    setCoach('邀请链接已复制：' + url);
+    const sv = onlineClient ? onlineClient.serverIndex : 0;
+    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode) + '&sv=' + sv;
+    const copyFallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+      document.body.removeChild(ta);
+      if (ok) setCoach('邀请链接已复制：' + url);
+      else window.prompt('请手动复制邀请链接：', url);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => setCoach('邀请链接已复制：' + url)).catch(copyFallback);
+    } else {
+      copyFallback();
+    }
   });
+
+  const urlParams = new URLSearchParams(location.search);
+  const urlRoom = urlParams.get('room');
+  if (urlRoom) {
+    const svRaw = urlParams.get('sv');
+    const hasSv = svRaw !== null && svRaw !== '';
+    document.querySelector('.mode-tab[data-mode="online"]').click();
+    setupOnlineRoom(urlRoom.trim().toUpperCase(), false, hasSv ? Number(svRaw) : 0, hasSv);
+  }
 
   // 初始化渲染
   render();

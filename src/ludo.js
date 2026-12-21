@@ -182,13 +182,34 @@
   let soundEnabled = true;
   let historyLogs = [];
   let aiTimer = null;
+  const soundEngine = root.XiangqiSound ? new root.XiangqiSound() : null;
   let onlineClient = null;
   let onlineRoomCode = null;
   let onlineConnected = false;
+  let onlinePeerConnected = false;
+  let onlineRound = 1;
+  let onlineSeq = 0;
+  let onlineHbTimer = null;
+  let onlineHelloTimer = null;
+  let onlineGuestTriedServers = new Set();
   let myOnlineId = 0;
 
   function playSound(t) {
-    if (soundEnabled && root.XiangqiSound && root.XiangqiSound.play) root.XiangqiSound.play(t);
+    if (!soundEnabled || !soundEngine) return;
+    if (t === 'select') soundEngine.playSelect();
+    else if (t === 'move') soundEngine.playMove();
+    else if (t === 'capture') soundEngine.playCapture();
+    else if (t === 'hint') soundEngine.playHint();
+    else if (t === 'win') soundEngine.playWin();
+    else if (t === 'lose') soundEngine.playLose();
+  }
+  function showStamp(text, variant) {
+    const el = $('stamp-badge');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'stamp-badge type-' + (variant || 'capture');
+    void el.offsetWidth;
+    el.classList.add('animate');
   }
   function setCoach(text) { $('coach-text').textContent = text; }
   function addLog(text) {
@@ -403,12 +424,9 @@
     const pid = currentPlayerId(state);
     const roll = forcedRoll || (1 + Math.floor(Math.random() * 6));
     state.lastRoll = roll;
+    onlineSeq++;
     $('dice-face').textContent = String(roll);
     playSound('select');
-
-    if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send('roll', { roll });
-    }
 
     const movable = getMovablePlanes(state, pid, roll);
     if (!movable.length) {
@@ -416,13 +434,19 @@
       setCoach(`${PLAYERS[pid].name} 掷出 ${roll}，暂无可飞飞机，自动轮到下一位。`);
       state.turnIdx = (state.turnIdx + 1) % state.activeIds.length;
       state.phase = 'roll';
+      if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
+        onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
+      }
       render();
       scheduleAIIfNeeded();
       return;
     }
 
     state.phase = 'move';
-    setCoach(`${PLAYERS[pid].name} 掷出 ${roll}！${isHumanTurn(pid) ? '请点击高亮的飞机移动。' : 'AI 正在思考…'}`);
+    if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
+      onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
+    }
+    setCoach(`${PLAYERS[pid].name} 掷出 ${roll}！${isHumanTurn(pid) ? '请点击高亮的飞机移动。' : '等待对方选择飞机…'}`);
     render();
 
     if (!isHumanTurn(pid) && mode === 'ai') {
@@ -439,27 +463,22 @@
     const pid = currentPlayerId(state);
     const roll = state.lastRoll;
     const res = applyMove(state, pid, planeIdx, roll);
+    onlineSeq++;
     playSound(res.knocked.length ? 'capture' : 'move');
-
-    if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send('move', { planeIdx });
-    }
 
     let msg = `${PLAYERS[pid].name} 掷 ${roll} 移动 ${planeIdx + 1} 号机`;
     if (res.prevPos === -1) msg += '（起飞！）';
     if (res.knocked.length) msg += `，撞回 ${res.knocked.map((k) => PLAYERS[k.playerId].name).join('、')}！`;
     addLog(msg);
 
+    if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
+      onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
+    }
+
     if (res.finished) {
       const iWon = (mode === 'online' ? pid === myOnlineId : pid === state.activeIds[0]);
       const badgeText = iWon ? '狗运' : '菜逼';
-      const stampEl = $('stamp-badge');
-      if (stampEl) {
-        stampEl.textContent = badgeText;
-        stampEl.classList.remove('show');
-        void stampEl.offsetWidth;
-        stampEl.classList.add('show');
-      }
+      showStamp(badgeText, iWon ? 'win' : 'check');
       $('gameover-title').textContent = `${badgeText}！（${PLAYERS[pid].name}获胜）`;
       $('gameover-desc').textContent = '四架飞机全部顺利抵达终点！';
       $('gameover-card').classList.add('visible');
@@ -503,9 +522,9 @@
     }
   });
 
-  function resetGame() {
+  function resetGame(fromRemote) {
     clearTimeout(aiTimer);
-    state = createState(playerCount);
+    state = createState(mode === 'online' ? 2 : playerCount);
     historyLogs = [];
     $('move-list').innerHTML = '';
     $('move-count-label').textContent = '共 0 步';
@@ -513,12 +532,17 @@
     $('gameover-card').classList.remove('visible');
     setCoach('点击「掷骰子」开始！掷到 6 可起飞并奖励再掷一次。');
     render();
+    if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
+      onlineRound++;
+      onlineSeq = 0;
+      onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: [] });
+    }
   }
 
   $('btn-roll').addEventListener('click', () => doRoll(null, false));
-  $('btn-new').addEventListener('click', resetGame);
-  $('btn-resign').addEventListener('click', resetGame);
-  $('btn-gameover-primary').addEventListener('click', resetGame);
+  $('btn-new').addEventListener('click', () => resetGame(false));
+  $('btn-resign').addEventListener('click', () => resetGame(false));
+  $('btn-gameover-primary').addEventListener('click', () => resetGame(false));
   $('btn-gameover-close').addEventListener('click', () => $('gameover-card').classList.remove('visible'));
 
   document.querySelectorAll('#player-count-picker .pill-opt').forEach((btn) => {
@@ -553,6 +577,7 @@
 
   $('btn-sound').addEventListener('click', () => {
     soundEnabled = !soundEnabled;
+    if (soundEngine) soundEngine.setEnabled(soundEnabled);
     $('btn-sound').textContent = soundEnabled ? '🔊 音效' : '🔇 静音';
   });
   $('btn-rules').addEventListener('click', () => $('rules-modal').classList.add('open'));
@@ -575,61 +600,159 @@
     return ok;
   }
 
-  function joinOnline(code, isHost) {
+  function setLudoPill(text, cls) {
+    const pill = $('online-status-pill');
+    if (!pill) return;
+    pill.textContent = text;
+    pill.className = 'online-status-pill ' + (cls || 'waiting');
+  }
+
+  function applyLudoSync(msg) {
+    if (!msg || !msg.state) return;
+    const r = msg.round || 1, sq = msg.seq || 0;
+    if (r < onlineRound || (r === onlineRound && sq < onlineSeq)) return;
+    onlineRound = r;
+    onlineSeq = sq;
+    state = msg.state;
+    $('dice-face').textContent = state.lastRoll ? String(state.lastRoll) : '🎲';
+    if (Array.isArray(msg.logs)) {
+      historyLogs = msg.logs.slice();
+      const list = $('move-list');
+      list.innerHTML = '';
+      historyLogs.forEach((t, idx) => {
+        const row = document.createElement('div');
+        row.className = 'move-row';
+        row.innerHTML = `<span class="move-num">${idx + 1}.</span><span class="move-item" style="grid-column:2 / span 2;">${t}</span>`;
+        list.appendChild(row);
+      });
+      list.scrollTop = list.scrollHeight;
+      $('move-count-label').textContent = `共 ${historyLogs.length} 步`;
+    }
+    if (state.phase === 'over' && state.winner !== null) {
+      const iWon = state.winner === myOnlineId;
+      const badgeText = iWon ? '狗运' : '菜逼';
+      showStamp(badgeText, iWon ? 'win' : 'check');
+      $('gameover-title').textContent = `${badgeText}！（${PLAYERS[state.winner].name}获胜）`;
+      $('gameover-desc').textContent = '四架飞机全部顺利抵达终点！';
+      $('gameover-card').classList.add('visible');
+      playSound(iWon ? 'win' : 'lose');
+    } else {
+      $('gameover-card').classList.remove('visible');
+      const cur = currentPlayerId(state);
+      setCoach(cur === myOnlineId ? (state.phase === 'roll' ? '轮到你掷骰子！' : '请选择高亮飞机移动！') : `等待 ${PLAYERS[cur].name} 操作…`);
+    }
+    render();
+  }
+
+  function joinOnline(code, isHost, sv, hasExplicitSv) {
     if (!root.XiangqiOnline || !root.XiangqiOnline.XiangqiOnlineClient) { setCoach('联机模块未加载。'); return; }
     onlineRoomCode = code;
     myOnlineId = isHost ? 0 : 2;
+    onlinePeerConnected = false;
+    onlineRound = 1;
+    onlineSeq = 0;
+    onlineGuestTriedServers = new Set();
+    clearInterval(onlineHbTimer);
+    clearInterval(onlineHelloTimer);
     state = createState(2);
     $('online-lobby').classList.add('hidden');
     $('online-room-box').classList.remove('hidden');
     $('online-code-display').textContent = code;
+    setLudoPill('🟡 连接中…', 'waiting');
     if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
     onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
+      topicPrefix: 'chuhan-ludo-v1/room/',
       onStatusChange: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? (isHost ? '已建房，等好友…' : '已连线，握手…') : (st === 'reconnecting' ? '重连中…' : '连接中…');
-        $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
-        if (onlineConnected && !isHost) onlineClient.send('hello');
+        if (!onlineConnected) {
+          setLudoPill(st === 'reconnecting' ? '🟡 重连中…' : '🟡 连接中…', 'waiting');
+          render();
+          return;
+        }
+        if (isHost) {
+          setLudoPill(onlinePeerConnected ? '🟢 好友已进房' : '🟡 等待好友加入', onlinePeerConnected ? 'ready' : 'waiting');
+        } else {
+          setLudoPill(onlinePeerConnected ? '🟢 好友已就绪' : '🟡 正在握手…', onlinePeerConnected ? 'ready' : 'waiting');
+          const sendHello = () => { if (onlineClient && onlineConnected && !onlinePeerConnected) onlineClient.send('hello', {}); };
+          sendHello();
+          let retries = 0;
+          clearInterval(onlineHelloTimer);
+          onlineHelloTimer = setInterval(() => {
+            if (!onlineClient || onlinePeerConnected) { clearInterval(onlineHelloTimer); return; }
+            retries++;
+            if (!hasExplicitSv && retries >= 2 && root.XiangqiOnline.RELAY_SERVERS) {
+              onlineGuestTriedServers.add(onlineClient.serverIndex);
+              let nextSv = -1;
+              for (let s = 0; s < root.XiangqiOnline.RELAY_SERVERS.length; s++) {
+                if (!onlineGuestTriedServers.has(s)) { nextSv = s; break; }
+              }
+              if (nextSv >= 0) { retries = 0; onlineClient.connectRoom(code, 'guest', nextSv, false); return; }
+            }
+            sendHello();
+          }, 1800);
+        }
+        clearInterval(onlineHbTimer);
+        onlineHbTimer = setInterval(() => {
+          if (onlineClient && onlineConnected) onlineClient.send('hb', { round: onlineRound, seq: onlineSeq });
+        }, 3000);
         render();
       },
       onMessage: (msg) => {
         if (!msg) return;
-        if (msg.type === 'hello' && isHost) {
-          onlineClient.send('welcome');
-          $('online-status-pill').textContent = '好友已进房！';
+        if (msg.type === 'hello') {
+          const first = !onlinePeerConnected;
+          onlinePeerConnected = true;
+          clearInterval(onlineHelloTimer);
+          setLudoPill('🟢 好友已进房', 'ready');
+          if (first) { showStamp('好友进房', 'win'); playSound('hint'); }
+          if (isHost) onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
           setCoach('🎉 好友已进房！轮到红方（房主）掷骰子。');
-        } else if (msg.type === 'welcome' && !isHost) {
-          $('online-status-pill').textContent = '好友已就绪！';
-          setCoach('🎉 已连线房主！等待红方掷骰子。');
+          render();
+        } else if (msg.type === 'sync') {
+          const first = !onlinePeerConnected;
+          onlinePeerConnected = true;
+          clearInterval(onlineHelloTimer);
+          setLudoPill('🟢 联机对弈中', 'ready');
+          if (first) { showStamp('已入座', 'win'); playSound('hint'); }
+          else playSound('move');
+          applyLudoSync(msg);
+        } else if (msg.type === 'sync_req') {
+          onlinePeerConnected = true;
+          onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
+        } else if (msg.type === 'hb') {
+          if (!onlinePeerConnected) { onlinePeerConnected = true; clearInterval(onlineHelloTimer); setLudoPill('🟢 好友已就绪', 'ready'); }
+          const r = msg.round || 1, sq = msg.seq || 0;
+          if (r > onlineRound || (r === onlineRound && sq > onlineSeq)) onlineClient.send('sync_req', {});
+          else if (r < onlineRound || (r === onlineRound && sq < onlineSeq)) onlineClient.send('sync', { round: onlineRound, seq: onlineSeq, state, logs: historyLogs.slice(-30) });
         } else if (msg.type === 'leave') {
-          $('online-status-pill').textContent = '好友已退出';
+          onlinePeerConnected = false;
+          setLudoPill('🔴 好友已退出', 'warn');
+          showStamp('对手退出', 'check');
+          playSound('lose');
           setCoach('⚠️ 好友已退出房间。');
-        } else if (msg.type === 'roll') {
-          doRoll(msg.roll, true);
-        } else if (msg.type === 'move') {
-          doMove(msg.planeIdx, true);
         }
       },
     });
-    onlineClient.connectRoom(code, isHost ? 'host' : 'guest');
+    onlineClient.connectRoom(code, isHost ? 'host' : 'guest', sv || 0, !!hasExplicitSv);
     render();
   }
 
   $('btn-online-create').addEventListener('click', () => {
     const code = root.XiangqiOnline && root.XiangqiOnline.generateRoomCode ? root.XiangqiOnline.generateRoomCode() : Math.random().toString(36).slice(2, 8).toUpperCase();
-    joinOnline(code, true);
+    joinOnline(code, true, 0, false);
   });
   $('btn-online-join').addEventListener('click', () => {
     const code = ($('online-room-input').value || '').trim().toUpperCase();
     if (code.length < 4) { setCoach('请输入有效房间号。'); return; }
-    joinOnline(code, false);
+    joinOnline(code, false, 0, false);
   });
   $('btn-online-copy').addEventListener('click', () => {
     if (!onlineRoomCode) return;
-    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode);
+    const sv = onlineClient ? onlineClient.serverIndex : 0;
+    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode) + '&sv=' + sv;
     const done = (ok) => {
-      if (ok) setCoach('邀请链接已复制：' + url);
+      if (ok) setCoach('邀请链接已复制（含节点加速）：' + url);
       else window.prompt('请手动复制邀请链接：', url);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -639,6 +762,8 @@
     }
   });
   $('btn-online-leave').addEventListener('click', () => {
+    clearInterval(onlineHbTimer);
+    clearInterval(onlineHelloTimer);
     if (onlineClient) {
       if (onlineConnected && onlineClient.send) onlineClient.send('leave');
       if (onlineClient.disconnect) onlineClient.disconnect();
@@ -646,15 +771,19 @@
     onlineClient = null;
     onlineRoomCode = null;
     onlineConnected = false;
+    onlinePeerConnected = false;
     $('online-room-box').classList.add('hidden');
     $('online-lobby').classList.remove('hidden');
     $('nav-online-dot').classList.add('hidden');
   });
 
-  const urlRoom = new URLSearchParams(location.search).get('room');
+  const urlParams = new URLSearchParams(location.search);
+  const urlRoom = urlParams.get('room');
   if (urlRoom) {
+    const svRaw = urlParams.get('sv');
+    const hasSv = svRaw !== null && svRaw !== '';
     document.querySelector('.mode-tab[data-mode="online"]').click();
-    joinOnline(urlRoom.trim().toUpperCase(), false);
+    joinOnline(urlRoom.trim().toUpperCase(), false, hasSv ? Number(svRaw) : 0, hasSv);
   }
 
   window.addEventListener('resize', resizeAndDraw);

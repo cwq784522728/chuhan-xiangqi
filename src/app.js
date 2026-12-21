@@ -289,7 +289,7 @@
         this.sound.setEnabled(this.soundEnabled);
         this._updateSoundButton();
         this._savePrefs();
-        if (this.soundEnabled) this.sound.playSelect();
+        if (this.soundEnabled) this.sound.playMove();
       });
 
       // 规则锦囊弹窗

@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>楚汉弈境 · 中国象棋</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body data-theme="wood">
+  <div class="app-shell">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-seal">帥</div>
+        <div>
+          <div class="brand-title">楚汉弈境</div>
+          <div class="brand-sub">中国象棋 · 经典人机与古谱残局</div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="对局模式">
+        <button class="mode-tab active" data-mode="ai" role="tab">人机对弈</button>
+        <button class="mode-tab" data-mode="endgame" role="tab">
+          残局闯关 <span class="tab-pill" id="solved-badge">0/12</span>
+        </button>
+        <button class="mode-tab" data-mode="pvp" role="tab">双人对弈</button>
+      </nav>
+
+      <div class="topbar-tools">
+        <div class="theme-switcher" aria-label="棋盘主题">
+          <button class="theme-btn active" data-theme="wood">花梨木</button>
+          <button class="theme-btn" data-theme="ink">宣纸</button>
+          <button class="theme-btn" data-theme="night">夜香</button>
+        </div>
+        <button class="icon-btn" id="btn-sound" title="开关木质落子音效">🔊 音效</button>
+        <button class="icon-btn" id="btn-rules" title="查看象棋规则与经典杀法">📖 锦囊</button>
+      </div>
+    </header>
+
+    <!-- 主对弈工作区 -->
+    <main class="workspace">
+      <!-- 左侧棋盘与双方状态 -->
+      <section class="board-stage">
+        <!-- 实时局势评估竖条 -->
+        <div class="eval-bar-wrap" id="eval-bar-wrap" title="实时局势评估（红色占优向上，黑色占优向下）">
+          <div class="eval-score" id="eval-top-label">黑</div>
+          <div class="eval-track">
+            <div class="eval-fill-red" id="eval-fill-red"></div>
+            <div class="eval-midline"></div>
+          </div>
+          <div class="eval-score" id="eval-score-text">均势</div>
+        </div>
+
+        <div class="board-column">
+          <!-- 上方棋手栏（默认黑方） -->
+          <div class="player-strip" id="strip-top">
+            <div class="player-left">
+              <div class="player-badge black" id="badge-top">將</div>
+              <div class="player-meta">
+                <div class="player-name-row">
+                  <span class="player-name" id="name-top">AI · 茶馆棋友</span>
+                  <span class="turn-dot" id="turn-top">思考中</span>
+                </div>
+                <div class="captured-tray" id="captured-top"></div>
+              </div>
+            </div>
+            <div class="player-right">
+              <div class="clock-box hidden" id="clock-top">10:00</div>
+            </div>
+          </div>
+
+          <!-- Canvas 棋盘与特效层 -->
+          <div class="board-wrap" id="board-wrap">
+            <canvas id="board-canvas" aria-label="中国象棋棋盘"></canvas>
+
+            <div class="replay-banner" id="replay-banner">
+              <span id="replay-banner-text">正在复盘第 0 步</span>
+              <button id="btn-exit-replay">返回实战</button>
+            </div>
+
+            <div class="stamp-overlay" aria-live="polite">
+              <div class="stamp-badge" id="stamp-badge"></div>
+            </div>
+
+            <div class="gameover-card" id="gameover-card">
+              <div class="gameover-title" id="gameover-title">红方胜</div>
+              <div class="gameover-desc" id="gameover-desc">一招绝杀，棋高一着！</div>
+              <div class="gameover-actions">
+                <button class="action-btn primary" id="btn-gameover-primary">再来一局</button>
+                <button class="action-btn" id="btn-gameover-close">查看终局</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 下方棋手栏（默认红方） -->
+          <div class="player-strip active-turn" id="strip-bottom">
+            <div class="player-left">
+              <div class="player-badge red" id="badge-bottom">帥</div>
+              <div class="player-meta">
+                <div class="player-name-row">
+                  <span class="player-name" id="name-bottom">执红先手</span>
+                  <span class="turn-dot" id="turn-bottom">请落子</span>
+                </div>
+                <div class="captured-tray" id="captured-bottom"></div>
+              </div>
+            </div>
+            <div class="player-right">
+              <span class="opening-tag" id="opening-tag"></span>
+              <div class="clock-box hidden" id="clock-bottom">10:00</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧控制、军师与棋谱面板 -->
+      <aside class="side-panel">
+        <!-- 1A. 人机对弈设置卡 -->
+        <div class="panel-card" id="card-ai-settings">
+          <div class="card-header">
+            <span class="card-title">⚔️ 对手棋力</span>
+            <span class="card-subtitle" id="ai-depth-info">点击切换立即生效</span>
+          </div>
+          <div class="diff-grid" id="diff-grid">
+            <button class="diff-btn" data-level="1"><span class="diff-lv">入门</span><span class="diff-tag">闲弈</span></button>
+            <button class="diff-btn active" data-level="2"><span class="diff-lv">初级</span><span class="diff-tag">茶馆</span></button>
+            <button class="diff-btn" data-level="3"><span class="diff-lv">中级</span><span class="diff-tag">街巷</span></button>
+            <button class="diff-btn" data-level="4"><span class="diff-lv">进阶</span><span class="diff-tag">名手</span></button>
+            <button class="diff-btn" data-level="5"><span class="diff-lv">大师</span><span class="diff-tag">宗师</span></button>
+          </div>
+          <div class="diff-desc" id="diff-desc">走法自然，懂得基本吃子与防守，趣味十足</div>
+
+          <div class="setting-row">
+            <span>玩家执子</span>
+            <div class="pill-group" id="side-picker">
+              <button class="pill-opt active" data-side="1">执红先手</button>
+              <button class="pill-opt" data-side="-1">执黑后手</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>局时设置</span>
+            <div class="pill-group" id="clock-picker">
+              <button class="pill-opt active" data-minutes="0">不限时</button>
+              <button class="pill-opt" data-minutes="10">10分</button>
+              <button class="pill-opt" data-minutes="20">20分</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>辅助显示</span>
+            <div class="pill-group">
+              <button class="pill-opt active" id="toggle-hints">落点提示</button>
+              <button class="pill-opt active" id="toggle-eval">局势条</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1B. 残局闯关选关卡 -->
+        <div class="panel-card hidden" id="card-endgame-panel">
+          <div class="endgame-current">
+            <div class="endgame-head">
+              <span class="endgame-name" id="endgame-title">第 1 关 · 白脸将杀</span>
+              <span class="steps-badge" id="endgame-steps-badge">1步杀 · 剩1步</span>
+            </div>
+            <div class="card-subtitle" id="endgame-category">基础杀法 · 红先胜</div>
+          </div>
+          <div class="endgame-grid" id="endgame-grid"></div>
+        </div>
+
+        <!-- 1C. 双人同屏设置卡 -->
+        <div class="panel-card hidden" id="card-pvp-panel">
+          <div class="card-header">
+            <span class="card-title">🤝 双人同屏对弈</span>
+            <span class="card-subtitle">红黑轮流落子</span>
+          </div>
+          <div class="setting-row">
+            <span>换手自动翻转</span>
+            <div class="pill-group" id="pvp-autoflip">
+              <button class="pill-opt active" data-flip="0">固定棋盘</button>
+              <button class="pill-opt" data-flip="1">自动翻转</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <span>落点提示</span>
+            <div class="pill-group">
+              <button class="pill-opt active" id="pvp-toggle-hints">显示可走位置</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 军师点评与实时战况 -->
+        <div class="coach-box" id="coach-box">
+          <span class="coach-icon">🧭</span>
+          <div class="coach-text" id="coach-text">
+            欢迎归来！红方先手，点击棋子即可查看所有合法落点；拿不准时随时点「军师支招」。
+          </div>
+        </div>
+
+        <!-- 3. 操作按钮组 -->
+        <div class="panel-card">
+          <div class="action-grid">
+            <button class="action-btn primary" id="btn-hint" title="快捷键 H：AI 给出最佳招法并解说思路">💡 军师支招</button>
+            <button class="action-btn" id="btn-undo" title="快捷键 Ctrl+Z：悔回上一回合">↩️ 悔棋</button>
+            <button class="action-btn" id="btn-new" title="重新开局或重来本关">🔄 新开一局</button>
+            <button class="action-btn" id="btn-flip" title="快捷键 F：上下翻转棋盘视角">⇅ 翻转棋盘</button>
+            <button class="action-btn danger" id="btn-resign">🏳️ 认输</button>
+            <button class="action-btn" id="btn-fen">📋 局面 FEN</button>
+          </div>
+        </div>
+
+        <!-- 4. 中文棋谱与复盘控制 -->
+        <div class="panel-card history-card">
+          <div class="card-header">
+            <span class="card-title">📜 中文着法棋谱</span>
+            <span class="card-subtitle" id="move-count-label">第 0 回合</span>
+          </div>
+          <div class="move-list" id="move-list">
+            <div class="move-list-empty">尚未落子<br />红方先行，走子后点击任意步数即可复盘</div>
+          </div>
+          <div class="replay-bar">
+            <button class="replay-btn" id="btn-rep-first" title="跳至开局">|&lt;</button>
+            <button class="replay-btn" id="btn-rep-prev" title="上一步（左方向键）">&lt;</button>
+            <button class="replay-btn" id="btn-rep-next" title="下一步（右方向键）">&gt;</button>
+            <button class="replay-btn" id="btn-rep-last" title="回到最新局面">&gt;|</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 弹窗 1：规则与经典杀法锦囊 -->
+  <div class="modal-backdrop" id="rules-modal" role="dialog" aria-modal="true" aria-labelledby="rules-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title" id="rules-modal-title">象棋规则与杀法锦囊</h3>
+        <button class="modal-close" data-close="rules-modal" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="rule-section">
+          <h4>一、七子走法速记</h4>
+          <div class="rule-grid">
+            <div class="rule-item"><strong>帥 / 將</strong>：九宫内直走一格；双方将帅不可在同一直线上无子阻隔直接照面。</div>
+            <div class="rule-item"><strong>仕 / 士</strong>：九宫内斜走一格，专司贴身护驾。</div>
+            <div class="rule-item"><strong>相 / 象</strong>：走“田”字斜两格，不过楚河；田心有子称“塞象眼”不能飞。</div>
+            <div class="rule-item"><strong>傌 / 馬</strong>：走“日”字（先直一格再斜一格）；紧邻直格有子称“蹩马腿”。</div>
+            <div class="rule-item"><strong>俥 / 車</strong>：横竖直线畅行无阻，棋盘第一强子。</div>
+            <div class="rule-item"><strong>炮 / 砲</strong>：不吃子走法同车；吃子必须隔着恰好一枚棋子（炮架）翻山打击。</div>
+            <div class="rule-item" style="grid-column: 1 / -1;"><strong>兵 / 卒</strong>：过河前只能向前走一格；过河后可向前或左右横走，永不后退。</div>
+          </div>
+        </div>
+
+        <div class="rule-section">
+          <h4>二、容易忘掉的 3 条地道国规</h4>
+          <div class="rule-item">
+            • <strong>白脸将（将帅照面）</strong>：任何走法都不能让红帅与黑将直接照面；巧妙利用它，己方老帅也能远程助攻绝杀！<br />
+            • <strong>困毙判负</strong>：与国际象棋不同，中国象棋里轮到一方走棋却无任何合法着法（即便没被将军），同样判负。<br />
+            • <strong>长将判负 &amp; 自然限着</strong>：单方连续不停将军形成三次重复局面判负；连续 60 回合无吃子自动判和。
+          </div>
+        </div>
+
+        <div class="rule-section">
+          <h4>三、重拾棋感的快捷键</h4>
+          <div class="rule-item">
+            <code>H</code> 军师支招 &nbsp;·&nbsp; <code>Ctrl + Z</code> 悔棋 &nbsp;·&nbsp; <code>F</code> 翻转棋盘 &nbsp;·&nbsp; <code>← / →</code> 复盘前后步
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：FEN 局面导入 / 导出 -->
+  <div class="modal-backdrop" id="fen-modal" role="dialog" aria-modal="true" aria-labelledby="fen-modal-title">
+    <div class="modal-dialog" style="width: min(520px, 95vw);">
+      <div class="modal-header">
+        <h3 class="modal-title" id="fen-modal-title">局面 FEN 导入 / 导出</h3>
+        <button class="modal-close" data-close="fen-modal" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div>当前局面标准象棋 FEN 字符串（可复制保存，或粘贴他人残局 FEN 点击载入）：</div>
+        <textarea class="fen-textarea" id="fen-input" spellcheck="false"></textarea>
+        <div class="fen-actions">
+          <button class="action-btn" id="btn-fen-copy">复制 FEN</button>
+          <button class="action-btn primary" id="btn-fen-load">载入此局面</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 按顺序加载零构建依赖脚本（直接双击 file:// 打开与本地 HTTP 服务均完美运行） -->
+  <script src="src/engine.js"></script>
+  <script src="src/ai.js"></script>
+  <script src="src/endgames.js"></script>
+  <script src="src/sound.js"></script>
+  <script src="src/board.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>

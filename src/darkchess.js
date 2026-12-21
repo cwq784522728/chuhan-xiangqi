@@ -519,7 +519,7 @@
     render();
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send({ type: 'action', action });
+      onlineClient.send('action', { action });
     }
 
     if (mode === 'ai' && !res.over && state.turn === 1) {
@@ -693,13 +693,13 @@
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
         if (onlineConnected && !isHost) {
-          onlineClient.send({ type: 'hello' });
+          onlineClient.send('hello');
         }
       },
       onMessage: (msg) => {
         if (!msg) return;
         if (msg.type === 'hello' && isHost) {
-          onlineClient.send({ type: 'init', board: state });
+          onlineClient.send('init', { board: state });
           $('online-status-pill').textContent = '好友已进房！';
           showStamp('好友进房');
           setCoach('🎉 好友已进房，棋盘已同步，先手请翻子！');
@@ -771,7 +771,7 @@
 
   $('btn-online-leave').addEventListener('click', () => {
     if (onlineClient) {
-      if (onlineConnected && onlineClient.send) onlineClient.send({ type: 'leave' });
+      if (onlineConnected && onlineClient.send) onlineClient.send('leave');
       if (onlineClient.disconnect) onlineClient.disconnect();
     }
     onlineClient = null;

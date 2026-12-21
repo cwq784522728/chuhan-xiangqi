@@ -884,8 +884,7 @@
     render();
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send({
-        type: 'move',
+      onlineClient.send('move', {
         from: m.from,
         to: m.to,
         promo: m.promo || 0,

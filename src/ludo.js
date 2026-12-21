@@ -407,7 +407,7 @@
     playSound('select');
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send({ type: 'roll', roll });
+      onlineClient.send('roll', { roll });
     }
 
     const movable = getMovablePlanes(state, pid, roll);
@@ -442,7 +442,7 @@
     playSound(res.knocked.length ? 'capture' : 'move');
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
-      onlineClient.send({ type: 'move', planeIdx });
+      onlineClient.send('move', { planeIdx });
     }
 
     let msg = `${PLAYERS[pid].name} 掷 ${roll} 移动 ${planeIdx + 1} 号机`;
@@ -590,13 +590,13 @@
         $('online-status-pill').textContent = onlineConnected ? (isHost ? '已建房，等好友…' : '已连线，握手…') : (st === 'reconnecting' ? '重连中…' : '连接中…');
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
-        if (onlineConnected && !isHost) onlineClient.send({ type: 'hello' });
+        if (onlineConnected && !isHost) onlineClient.send('hello');
         render();
       },
       onMessage: (msg) => {
         if (!msg) return;
         if (msg.type === 'hello' && isHost) {
-          onlineClient.send({ type: 'welcome' });
+          onlineClient.send('welcome');
           $('online-status-pill').textContent = '好友已进房！';
           setCoach('🎉 好友已进房！轮到红方（房主）掷骰子。');
         } else if (msg.type === 'welcome' && !isHost) {
@@ -640,7 +640,7 @@
   });
   $('btn-online-leave').addEventListener('click', () => {
     if (onlineClient) {
-      if (onlineConnected && onlineClient.send) onlineClient.send({ type: 'leave' });
+      if (onlineConnected && onlineClient.send) onlineClient.send('leave');
       if (onlineClient.disconnect) onlineClient.disconnect();
     }
     onlineClient = null;

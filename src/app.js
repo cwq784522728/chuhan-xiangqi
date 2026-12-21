@@ -11,6 +11,7 @@
   const createEngineFn = root.createXiangqiEngine;
   const createAIFn = root.createXiangqiAI;
   const PUZZLES = root.XiangqiEndgames || [];
+  const Online = root.XiangqiOnline || null;
 
   const STORAGE_KEYS = {
     SOLVED: 'xiangqi_solved_puzzles_v1',
@@ -130,11 +131,12 @@
       this.humanSide = prefs.humanSide === E.BLACK ? E.BLACK : E.RED;
       this.clockMinutes = prefs.clockMinutes || 0;
       this.pvpAutoFlip = !!prefs.pvpAutoFlip;
+      this.onlineNickname = prefs.onlineNickname || '';
 
       this.solvedPuzzles = new Set(this._loadJSON(STORAGE_KEYS.SOLVED, []));
 
       // 对局运行时状态
-      this.mode = 'ai'; // 'ai' | 'endgame' | 'pvp'
+      this.mode = 'ai'; // 'ai' | 'online' | 'endgame' | 'pvp'
       this.pos = E.createPosition(E.INITIAL_FEN);
       this.startFen = E.INITIAL_FEN;
       this.moveHistory = []; // [{ move, chinese, coord, side, captured, gaveCheck, fenAfter, hashAfter }]
@@ -148,6 +150,29 @@
       this.aiThinking = false;
       this.hintThinking = false;
       this.activeTurnToken = 0;
+
+      // 好友联机状态
+      this.onlineHostPrefSide = E.RED;
+      this.onlineInRoom = false;
+      this.onlineRole = ''; // 'host' | 'guest' | 'spectator'
+      this.onlineMySide = 0;
+      this.onlineHostId = '';
+      this.onlineHostName = '';
+      this.onlineHostSide = E.RED;
+      this.onlineGuestId = '';
+      this.onlineGuestName = '';
+      this.onlinePeerConnected = false;
+      this.onlineRound = 1;
+      this.onlinePendingReq = null; // { type: 'undo'|'draw'|'rematch', fromSide, fromName }
+      this.onlineHelloTimer = null;
+      this.onlineHbTimer = null;
+      this.onlineWatchdogTimer = null;
+      this.onlineLastPeerHb = 0;
+      this.onlineClient = Online ? new Online.XiangqiOnlineClient({
+        onStatusChange: (st, note) => this._handleOnlineStatus(st, note),
+        onMessage: (msg) => this._handleOnlineMessage(msg),
+        onError: (err) => this.setCoach('联机提示：' + err),
+      }) : null;
 
       // 残局模式状态
       this.currentPuzzleIdx = 0;
@@ -174,14 +199,25 @@
       this._bindUI();
       this._applyPreferencesToUI();
       this._renderEndgameGrid();
+      this._renderQuickChatButtons();
       this._updateSolvedBadge();
 
-      // 尝试恢复上次未完的棋局，否则开启默认人机对局
-      if (!this._tryRestoreGame()) {
+      // 若 URL 携带 ?room=XXXXXX，自动进入好友联机房；否则恢复上次未完棋局或开新局
+      const urlRoom = this._getRoomFromUrl();
+      if (urlRoom.room && this.onlineClient) {
+        this.switchMode('online');
+        this.dom.onlineRoomInput.value = urlRoom.room;
+        this.joinOnlineRoom(urlRoom.room, urlRoom.sv, urlRoom.hasSv);
+      } else if (!this._tryRestoreGame()) {
         this.startNewGame({ silent: true });
       }
 
       window.addEventListener('resize', () => this.renderer.resize());
+      window.addEventListener('beforeunload', () => {
+        if (this.onlineInRoom && this.onlineClient) {
+          this.onlineClient.send('leave', { name: this._getMyOnlineName() });
+        }
+      });
     }
 
     _cacheDom() {
@@ -223,6 +259,24 @@
         cardAiSettings: $('card-ai-settings'),
         cardEndgamePanel: $('card-endgame-panel'),
         cardPvpPanel: $('card-pvp-panel'),
+        cardOnlinePanel: $('card-online-panel'),
+        navOnlineDot: $('nav-online-dot'),
+        onlineLobby: $('online-lobby'),
+        onlineRoomBox: $('online-room-box'),
+        onlineNickname: $('online-nickname'),
+        onlineHostSide: $('online-host-side'),
+        onlineRoomInput: $('online-room-input'),
+        btnOnlineCreate: $('btn-online-create'),
+        btnOnlineJoin: $('btn-online-join'),
+        onlineCodeDisplay: $('online-code-display'),
+        onlineStatusPill: $('online-status-pill'),
+        btnOnlineCopy: $('btn-online-copy'),
+        btnOnlineLeave: $('btn-online-leave'),
+        onlineReqBar: $('online-req-bar'),
+        onlineReqText: $('online-req-text'),
+        btnReqAccept: $('btn-req-accept'),
+        btnReqReject: $('btn-req-reject'),
+        onlineQuickChat: $('online-quick-chat'),
         diffGrid: $('diff-grid'),
         diffDesc: $('diff-desc'),
         aiDepthInfo: $('ai-depth-info'),
@@ -403,12 +457,62 @@
         });
       });
 
+      // 好友联机大厅与房间事件
+      if (this.dom.onlineNickname) {
+        this.dom.onlineNickname.value = this.onlineNickname;
+        this.dom.onlineNickname.addEventListener('change', () => {
+          this.onlineNickname = this.dom.onlineNickname.value.trim().slice(0, 10);
+          this._savePrefs();
+        });
+      }
+      if (this.dom.onlineHostSide) {
+        this.dom.onlineHostSide.querySelectorAll('.pill-opt').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this.onlineHostPrefSide = parseInt(btn.dataset.side, 10) || E.RED;
+            this.dom.onlineHostSide.querySelectorAll('.pill-opt').forEach((b) => {
+              b.classList.toggle('active', parseInt(b.dataset.side, 10) === this.onlineHostPrefSide);
+            });
+          });
+        });
+      }
+      if (this.dom.btnOnlineCreate) {
+        this.dom.btnOnlineCreate.addEventListener('click', () => this.createOnlineRoom());
+      }
+      if (this.dom.btnOnlineJoin) {
+        this.dom.btnOnlineJoin.addEventListener('click', () => {
+          this.joinOnlineRoom(this.dom.onlineRoomInput.value);
+        });
+      }
+      if (this.dom.onlineRoomInput) {
+        this.dom.onlineRoomInput.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') this.joinOnlineRoom(this.dom.onlineRoomInput.value);
+        });
+      }
+      if (this.dom.btnOnlineCopy) {
+        this.dom.btnOnlineCopy.addEventListener('click', () => this.copyOnlineInvite());
+      }
+      if (this.dom.btnOnlineLeave) {
+        this.dom.btnOnlineLeave.addEventListener('click', () => this.leaveOnlineRoom(false));
+      }
+      if (this.dom.btnReqAccept) {
+        this.dom.btnReqAccept.addEventListener('click', () => this._respondOnlineRequest(true));
+      }
+      if (this.dom.btnReqReject) {
+        this.dom.btnReqReject.addEventListener('click', () => this._respondOnlineRequest(false));
+      }
+
       // 核心动作按钮
       this.dom.btnHint.addEventListener('click', () => this.requestCoachHint());
-      this.dom.btnUndo.addEventListener('click', () => this.undoMove());
+      this.dom.btnUndo.addEventListener('click', () => {
+        if (this.mode === 'online') this.requestOnlineUndo();
+        else this.undoMove();
+      });
       this.dom.btnNew.addEventListener('click', () => {
         if (this.mode === 'endgame') {
           this.loadEndgamePuzzle(this.currentPuzzleIdx);
+        } else if (this.mode === 'online') {
+          if (this.gameOver) this.requestOnlineRematch();
+          else this.requestOnlineDraw();
         } else {
           this.startNewGame();
         }
@@ -434,6 +538,8 @@
           } else {
             this.loadEndgamePuzzle(this.currentPuzzleIdx);
           }
+        } else if (this.mode === 'online') {
+          this.requestOnlineRematch();
         } else {
           this.startNewGame();
         }
@@ -539,6 +645,10 @@
 
     // --- 模式切换 ---
     switchMode(nextMode) {
+      if (this.mode === 'online' && nextMode !== 'online' && this.onlineInRoom) {
+        this.leaveOnlineRoom(true);
+      }
+
       this.mode = nextMode;
       this.activeTurnToken++;
       this.aiThinking = false;
@@ -550,17 +660,26 @@
       });
 
       this.dom.cardAiSettings.classList.toggle('hidden', nextMode !== 'ai');
+      this.dom.cardOnlinePanel.classList.toggle('hidden', nextMode !== 'online');
       this.dom.cardEndgamePanel.classList.toggle('hidden', nextMode !== 'endgame');
       this.dom.cardPvpPanel.classList.toggle('hidden', nextMode !== 'pvp');
 
-      this.dom.btnNew.textContent = nextMode === 'endgame' ? '🔄 重来本关' : '🔄 新开一局';
-      this.dom.btnResign.disabled = nextMode === 'endgame';
+      // 好友联机模式公平起见隐藏 AI 局势评估条
+      this.dom.evalBarWrap.classList.toggle('hidden', nextMode === 'online' || !this.showEval);
+      this.renderer.resize();
 
       if (nextMode === 'endgame') {
-        // 默认打开第一个未通关关卡，全通关则打开第 1 关
         let firstUnsolved = PUZZLES.findIndex((p) => !this.solvedPuzzles.has(p.id));
         if (firstUnsolved < 0) firstUnsolved = 0;
         this.loadEndgamePuzzle(firstUnsolved);
+      } else if (nextMode === 'online') {
+        this.flipped = false;
+        this.renderer.setFlipped(false);
+        this._resetBoardOnly(E.INITIAL_FEN);
+        this._updateOnlineLobbyVisibility();
+        this._updateActionButtons();
+        this._updatePlayerStrips();
+        this.setCoach('进入好友联机大厅！点「创建联机房间」生成邀请链接发给微信好友，或输入好友的 6 位房间号加入。');
       } else if (nextMode === 'pvp') {
         this.flipped = false;
         this.renderer.setFlipped(false);
@@ -570,6 +689,28 @@
         this.renderer.setFlipped(this.flipped);
         this.startNewGame();
       }
+    }
+
+    _resetBoardOnly(fen) {
+      this.startFen = fen || E.INITIAL_FEN;
+      this.pos = E.createPosition(this.startFen);
+      this.moveHistory = [];
+      this.historyMeta = [{
+        hash: E.hashKey(this.pos.hashLo, this.pos.hashHi),
+        moverSide: 0,
+        gaveCheck: false,
+      }];
+      this.selectedSq = -1;
+      this.legalTargets = [];
+      this.hintArrow = null;
+      this.replayIndex = null;
+      this.gameOver = false;
+      this.gameResult = null;
+      this.dom.gameoverCard.classList.remove('visible');
+      this.dom.openingTag.classList.remove('visible');
+      this.dom.replayBanner.classList.remove('visible');
+      this._syncBoardVisuals();
+      this._renderMoveList();
     }
 
     // --- 开新局 / 载入残局 / 载入 FEN ---
@@ -755,6 +896,24 @@
       // 判断当前是否轮到玩家操作
       if (this.mode === 'ai' && this.pos.side !== this.humanSide) return;
       if (this.mode === 'endgame' && this.pos.side !== E.RED) return;
+      if (this.mode === 'online') {
+        if (!this.onlineInRoom) {
+          this.setCoach('请先在右侧创建联机房间或输入好友房间号加入！');
+          return;
+        }
+        if (this.onlineRole === 'spectator') {
+          this.setCoach('当前处于观战席，正在实时观看两位棋友对弈。');
+          return;
+        }
+        if (!this.onlinePeerConnected) {
+          this.setCoach('好友尚未入座，点右侧「📋 复制邀请链接」发给微信好友即可开战！');
+          return;
+        }
+        if (this.pos.side !== this.onlineMySide) {
+          this.setCoach('现在轮到好友思考落子，请稍候…');
+          return;
+        }
+      }
 
       const clickedPiece = this.pos.board[sq];
       const clickedSide = E.pieceSide(clickedPiece);
@@ -805,8 +964,9 @@
       }
     }
 
-    // --- 执行一步合法走法（含动画、音效、记谱、终局检测与触发 AI） ---
-    _executeMove(move, isAI) {
+    // --- 执行一步合法走法（含动画、音效、记谱、终局检测与触发 AI / 联机广播） ---
+    _executeMove(move, isAI, metaOpts) {
+      const fromRemote = !!(metaOpts && metaOpts.fromRemote);
       const from = E.moveFrom(move);
       const to = E.moveTo(move);
       const movingPiece = this.pos.board[from];
@@ -892,6 +1052,25 @@
       this._updateActionButtons();
       this._updateStaticEval();
       this._saveOngoingGame();
+
+      // 好友联机模式：本地落子后立即广播给对手
+      if (this.mode === 'online' && !fromRemote && this.onlineClient && this.onlineInRoom) {
+        this.onlineClient.send('move', {
+          coord,
+          ply: this.moveHistory.length,
+          round: this.onlineRound,
+          side: moverSide,
+        });
+        if (!status.over) {
+          this.setCoach(`你走了「${chinese}」，已实时同步给好友，等待对方应招…`);
+        }
+      } else if (this.mode === 'online' && fromRemote && !status.over) {
+        if (status.inCheck) {
+          this.setCoach(`小心！好友走出「${chinese}」正在将军，请迅速应将！`);
+        } else {
+          this.setCoach(`好友走了「${chinese}」，轮到你落子！`);
+        }
+      }
 
       if (status.over) return;
 
@@ -1018,6 +1197,10 @@
 
     // --- 军师支招（绘制金色提示箭 + 给出中文战理解说） ---
     requestCoachHint() {
+      if (this.mode === 'online') {
+        this.setCoach('好友联机模式已禁用 AI 军师支招，公平对弈凭真本事！');
+        return;
+      }
       if (this.gameOver || this.aiThinking || this.hintThinking) return;
       if (this.replayIndex !== null) {
         this.setReplayIndex(null);
@@ -1137,6 +1320,20 @@
 
     resignCurrentGame() {
       if (this.gameOver || this.mode === 'endgame') return;
+      if (this.mode === 'online') {
+        if (!this.onlineInRoom || !this.onlinePeerConnected || this.onlineRole === 'spectator') return;
+        const loser = this.onlineMySide;
+        if (this.onlineClient) {
+          this.onlineClient.send('resign', { loserSide: loser, round: this.onlineRound });
+        }
+        this._finishGame({
+          over: true,
+          winner: -loser,
+          reason: 'resign',
+          reasonText: (loser === E.RED ? '红方' : '黑方') + '投子认负',
+        });
+        return;
+      }
       const loser = this.mode === 'ai' ? this.humanSide : this.pos.side;
       this._finishGame({
         over: true,
@@ -1189,6 +1386,13 @@
             const humanWon = this.humanSide === E.RED;
             desc = humanWon ? `漂亮！你以「${status.reasonText}」拿下本局胜利！` : `AI 以「${status.reasonText}」获胜，点复盘回顾关键转折吧。`;
             if (humanWon) this.sound.playWin(); else this.sound.playLose();
+          } else if (this.mode === 'online') {
+            const iWon = this.onlineMySide === E.RED;
+            desc = this.onlineRole === 'spectator'
+              ? `红方以「${status.reasonText}」获胜！`
+              : (iWon ? `漂亮！你以「${status.reasonText}」战胜了好友！` : `好友以「${status.reasonText}」获胜，点「再来一局」换先再战！`);
+            primaryBtnText = '换先再来一局';
+            if (iWon || this.onlineRole === 'spectator') this.sound.playWin(); else this.sound.playLose();
           } else {
             desc = `红方凭借「${status.reasonText}」赢得对局！`;
             this.sound.playWin();
@@ -1200,11 +1404,19 @@
             const humanWon = this.humanSide === E.BLACK;
             desc = humanWon ? `漂亮！你以「${status.reasonText}」拿下本局胜利！` : `AI 以「${status.reasonText}」获胜，不妨降一档难度或复盘拆解。`;
             if (humanWon) this.sound.playWin(); else this.sound.playLose();
+          } else if (this.mode === 'online') {
+            const iWon = this.onlineMySide === E.BLACK;
+            desc = this.onlineRole === 'spectator'
+              ? `黑方以「${status.reasonText}」获胜！`
+              : (iWon ? `漂亮！你以「${status.reasonText}」战胜了好友！` : `好友以「${status.reasonText}」获胜，点「再来一局」换先再战！`);
+            primaryBtnText = '换先再来一局';
+            if (iWon || this.onlineRole === 'spectator') this.sound.playWin(); else this.sound.playLose();
           } else {
             desc = `黑方凭借「${status.reasonText}」赢得对局！`;
             this.sound.playWin();
           }
         } else {
+          if (this.mode === 'online') primaryBtnText = '换先再来一局';
           this.sound.playLose();
         }
       }
@@ -1334,16 +1546,31 @@
           name = side === this.humanSide
             ? (isRed ? '你（执红先手）' : '你（执黑后手）')
             : `AI · ${preset.name}`;
+        } else if (this.mode === 'online') {
+          const redLabel = this.onlineHostSide === E.RED
+            ? (this.onlineHostName || '房主')
+            : (this.onlineGuestName || '等待入座…');
+          const blackLabel = this.onlineHostSide === E.BLACK
+            ? (this.onlineHostName || '房主')
+            : (this.onlineGuestName || '等待入座…');
+          if (!this.onlineInRoom) {
+            name = isRed ? '红方（未进房）' : '黑方（未进房）';
+          } else {
+            const base = isRed ? redLabel : blackLabel;
+            name = side === this.onlineMySide ? `${base}（你）` : base;
+          }
         } else if (this.mode === 'endgame') {
           name = isRed ? '攻擂方（执红）' : '守擂古谱（执黑）';
         } else {
           name = isRed ? '红方棋手' : '黑方棋手';
         }
-        const active = !this.gameOver && this.pos.side === side;
+        const active = !this.gameOver && this.pos.side === side && (this.mode !== 'online' || this.onlinePeerConnected);
         let turnText = '请落子';
         if (active) {
           if (this.aiThinking && ((this.mode === 'ai' && side !== this.humanSide) || (this.mode === 'endgame' && side === E.BLACK))) {
             turnText = '思考中…';
+          } else if (this.mode === 'online' && side !== this.onlineMySide) {
+            turnText = '对方思考中…';
           } else if (E.isInCheck(this.pos, side)) {
             turnText = '被将军!';
           }
@@ -1425,9 +1652,22 @@
       const total = this.moveHistory.length;
       const curIdx = this.replayIndex === null ? total : this.replayIndex;
 
-      this.dom.btnUndo.disabled = total === 0 || this.aiThinking;
-      this.dom.btnHint.disabled = this.gameOver || this.aiThinking || this.hintThinking;
-      this.dom.btnResign.disabled = this.gameOver || this.mode === 'endgame';
+      if (this.mode === 'online') {
+        const canPlayOnline = this.onlineInRoom && this.onlinePeerConnected && this.onlineRole !== 'spectator';
+        this.dom.btnUndo.textContent = '↩️ 请求悔棋';
+        this.dom.btnNew.textContent = this.gameOver ? '🔄 再来一局' : '🤝 提议和棋';
+        this.dom.btnHint.disabled = true;
+        this.dom.btnUndo.disabled = !canPlayOnline || total === 0 || this.gameOver;
+        this.dom.btnNew.disabled = !canPlayOnline || (!this.gameOver && total === 0);
+        this.dom.btnResign.disabled = !canPlayOnline || this.gameOver;
+      } else {
+        this.dom.btnUndo.textContent = '↩️ 悔棋';
+        this.dom.btnNew.textContent = this.mode === 'endgame' ? '🔄 重来本关' : '🔄 新开一局';
+        this.dom.btnUndo.disabled = total === 0 || this.aiThinking;
+        this.dom.btnHint.disabled = this.gameOver || this.aiThinking || this.hintThinking;
+        this.dom.btnNew.disabled = false;
+        this.dom.btnResign.disabled = this.gameOver || this.mode === 'endgame';
+      }
 
       this.dom.btnRepFirst.disabled = curIdx <= 0;
       this.dom.btnRepPrev.disabled = curIdx <= 0;
@@ -1534,11 +1774,12 @@
         humanSide: this.humanSide,
         clockMinutes: this.clockMinutes,
         pvpAutoFlip: this.pvpAutoFlip,
+        onlineNickname: this.onlineNickname,
       });
     }
 
     _saveOngoingGame() {
-      if (this.mode === 'endgame' || this.gameOver || this.moveHistory.length === 0) return;
+      if (this.mode === 'endgame' || this.mode === 'online' || this.gameOver || this.moveHistory.length === 0) return;
       this._saveJSON(STORAGE_KEYS.SAVED_GAME, {
         mode: this.mode,
         startFen: this.startFen,
@@ -1609,6 +1850,693 @@
       } catch (e) {
         return false;
       }
+    }
+
+    // =====================================================================
+    // 好友远程联机模块（建房、链接自动进房、状态同步、协商悔棋/求和/换先重开）
+    // =====================================================================
+    _getRoomFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const room = Online ? Online.normalizeRoomCode(params.get('room') || '') : '';
+        const hasSv = params.has('sv');
+        const sv = parseInt(params.get('sv') || '0', 10) || 0;
+        return { room, sv, hasSv };
+      } catch (e) {
+        return { room: '', sv: 0, hasSv: false };
+      }
+    }
+
+    _setRoomInUrl(code, sv) {
+      try {
+        if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+        const url = new URL(window.location.href);
+        if (code) {
+          url.searchParams.set('room', code);
+          if (sv && sv > 0) url.searchParams.set('sv', String(sv));
+          else url.searchParams.delete('sv');
+        } else {
+          url.searchParams.delete('room');
+          url.searchParams.delete('sv');
+        }
+        window.history.replaceState(null, '', url.toString());
+      } catch (e) {}
+    }
+
+    _getMyOnlineName() {
+      const val = (this.dom.onlineNickname && this.dom.onlineNickname.value.trim()) || this.onlineNickname;
+      if (val) return val.slice(0, 10);
+      return this.onlineRole === 'host' ? '房主' : '好友';
+    }
+
+    _renderQuickChatButtons() {
+      if (!this.dom.onlineQuickChat || !Online) return;
+      this.dom.onlineQuickChat.innerHTML = '';
+      Online.QUICK_PHRASES.forEach((phrase) => {
+        const btn = document.createElement('button');
+        btn.className = 'chat-chip';
+        btn.textContent = phrase;
+        btn.addEventListener('click', () => this.sendQuickChat(phrase));
+        this.dom.onlineQuickChat.appendChild(btn);
+      });
+    }
+
+    _updateOnlineLobbyVisibility() {
+      if (!this.dom.onlineLobby || !this.dom.onlineRoomBox) return;
+      this.dom.onlineLobby.classList.toggle('hidden', this.onlineInRoom);
+      this.dom.onlineRoomBox.classList.toggle('hidden', !this.onlineInRoom);
+      if (this.dom.navOnlineDot) {
+        this.dom.navOnlineDot.classList.toggle('hidden', !this.onlineInRoom);
+      }
+      if (!this.onlineInRoom) {
+        this._clearOnlinePendingReq();
+      }
+    }
+
+    _setOnlinePill(text, styleClass) {
+      if (!this.dom.onlineStatusPill) return;
+      this.dom.onlineStatusPill.textContent = text;
+      this.dom.onlineStatusPill.className = 'online-status-pill ' + (styleClass || 'waiting');
+    }
+
+    _clearOnlineTimers() {
+      if (this.onlineHelloTimer) { clearInterval(this.onlineHelloTimer); this.onlineHelloTimer = null; }
+      if (this.onlineHbTimer) { clearInterval(this.onlineHbTimer); this.onlineHbTimer = null; }
+      if (this.onlineWatchdogTimer) { clearInterval(this.onlineWatchdogTimer); this.onlineWatchdogTimer = null; }
+    }
+
+    createOnlineRoom() {
+      if (!this.onlineClient || !Online) {
+        this.setCoach('联机模块未就绪，请刷新页面重试。');
+        return;
+      }
+      const nick = (this.dom.onlineNickname && this.dom.onlineNickname.value.trim()) || '';
+      if (nick) {
+        this.onlineNickname = nick.slice(0, 10);
+        this._savePrefs();
+      }
+      const code = Online.generateRoomCode();
+      this._clearOnlineTimers();
+      this._clearOnlinePendingReq();
+
+      this.onlineInRoom = true;
+      this.onlineRole = 'host';
+      this.onlineHostId = this.onlineClient.peerId;
+      this.onlineHostName = this._getMyOnlineName();
+      this.onlineHostSide = this.onlineHostPrefSide;
+      this.onlineMySide = this.onlineHostPrefSide;
+      this.onlineGuestId = '';
+      this.onlineGuestName = '';
+      this.onlinePeerConnected = false;
+      this.onlineRound = 1;
+      this.onlineLastPeerHb = 0;
+
+      this.flipped = this.onlineMySide === E.BLACK;
+      this.renderer.setFlipped(this.flipped);
+      this._resetBoardOnly(E.INITIAL_FEN);
+
+      this.dom.onlineCodeDisplay.textContent = code;
+      this._setOnlinePill('正在连接…', 'waiting');
+      this._updateOnlineLobbyVisibility();
+      this._updatePlayerStrips();
+      this._updateActionButtons();
+      this.setCoach(`正在创建联机房间 ${code}…`);
+      this.sound.playSelect();
+
+      this.onlineClient.connectRoom(code, 'host', 0);
+    }
+
+    joinOnlineRoom(rawCode, svIndex, hasExplicitSv) {
+      if (!this.onlineClient || !Online) {
+        this.setCoach('联机模块未就绪，请刷新页面重试。');
+        return;
+      }
+      const code = Online.normalizeRoomCode(rawCode);
+      if (!code || code.length < 4) {
+        this.sound.playIllegal();
+        this.setCoach('请输入好友发来的 6 位房间号！');
+        return;
+      }
+      const nick = (this.dom.onlineNickname && this.dom.onlineNickname.value.trim()) || '';
+      if (nick) {
+        this.onlineNickname = nick.slice(0, 10);
+        this._savePrefs();
+      }
+
+      this._clearOnlineTimers();
+      this._clearOnlinePendingReq();
+
+      this.onlineInRoom = true;
+      this.onlineRole = 'guest';
+      this.onlineMySide = 0;
+      this.onlineHostId = '';
+      this.onlineHostName = '';
+      this.onlineGuestId = '';
+      this.onlineGuestName = this._getMyOnlineName();
+      this.onlinePeerConnected = false;
+      this.onlineRound = 1;
+      this.onlineLastPeerHb = 0;
+      this.onlineGuestHasExplicitSv = !!hasExplicitSv;
+      this.onlineGuestTriedServers = new Set([svIndex || 0]);
+
+      this._resetBoardOnly(E.INITIAL_FEN);
+      this.dom.onlineCodeDisplay.textContent = code;
+      this._setOnlinePill('正在进房…', 'waiting');
+      this._updateOnlineLobbyVisibility();
+      this._updatePlayerStrips();
+      this._updateActionButtons();
+      this.setCoach(`正在加入房间 ${code}，等待房主回应…`);
+      this.sound.playSelect();
+
+      this.onlineClient.connectRoom(code, 'guest', svIndex || 0, !!hasExplicitSv);
+    }
+
+    leaveOnlineRoom(silent) {
+      this._clearOnlineTimers();
+      this._clearOnlinePendingReq();
+      if (this.onlineClient && this.onlineInRoom) {
+        this.onlineClient.send('leave', { name: this._getMyOnlineName() });
+        this.onlineClient.disconnect(true);
+      }
+      this.onlineInRoom = false;
+      this.onlineRole = '';
+      this.onlineMySide = 0;
+      this.onlinePeerConnected = false;
+      this.onlineHostId = '';
+      this.onlineGuestId = '';
+      this._setRoomInUrl('', 0);
+      this._updateOnlineLobbyVisibility();
+      if (!silent) {
+        this._resetBoardOnly(E.INITIAL_FEN);
+        this._updatePlayerStrips();
+        this._updateActionButtons();
+        this.setCoach('已退出联机房间，可以重新创建或加入其他房间。');
+      }
+    }
+
+    copyOnlineInvite() {
+      if (!this.onlineInRoom || !this.onlineClient) return;
+      const code = this.onlineClient.roomCode;
+      const sv = this.onlineClient.serverIndex;
+      const isWeb = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+      const isLocal = window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+
+      let text = '';
+      if (isWeb) {
+        const u = new URL(window.location.href);
+        u.searchParams.set('room', code);
+        if (sv > 0) u.searchParams.set('sv', String(sv));
+        else u.searchParams.delete('sv');
+        text = `来下一盘中国象棋「楚汉弈境」！点链接直接进房对战：${u.toString()} （房间号：${code}）`;
+      } else {
+        text = `中国象棋「楚汉弈境」好友联机房间号：${code}`;
+      }
+
+      const doneMsg = (!isWeb || isLocal)
+        ? `已复制房间号 ${code}！（提示：当前是本机地址，用 GitHub Pages 网址打开再复制，微信好友点链接就能直进房间）`
+        : `已复制邀请链接（房间号 ${code}）！直接粘贴发给微信好友，点开即刻入座对战！`;
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => {
+          this.sound.playHint();
+          this.setCoach(doneMsg);
+        }).catch(() => {
+          this._fallbackCopyText(text, doneMsg);
+        });
+      } else {
+        this._fallbackCopyText(text, doneMsg);
+      }
+    }
+
+    _fallbackCopyText(text, doneMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      this.sound.playHint();
+      this.setCoach(doneMsg);
+    }
+
+    _handleOnlineStatus(state, note) {
+      if (!this.onlineInRoom) return;
+      if (state === 'connected') {
+        this._setRoomInUrl(this.onlineClient.roomCode, this.onlineClient.serverIndex);
+        this._startOnlineHeartbeats();
+
+        if (this.onlineRole === 'host') {
+          if (this.onlinePeerConnected) {
+            this._setOnlinePill('🟢 联机对弈中', 'ready');
+            this._broadcastOnlineSync();
+          } else {
+            this._setOnlinePill('🟡 等待好友加入', 'waiting');
+            this.setCoach(`房间 ${this.onlineClient.roomCode} 已就绪！点「📋 复制邀请链接」发给微信好友，对方点开即刻开杀！`);
+          }
+        } else {
+          this._setOnlinePill('🟡 正在联系房主…', 'waiting');
+          // 发送 hello 握手包并周期重试直到收到房主 sync
+          const sendHello = () => {
+            if (!this.onlineInRoom || this.onlinePeerConnected) {
+              clearInterval(this.onlineHelloTimer);
+              this.onlineHelloTimer = null;
+              return;
+            }
+            this.onlineClient.send('hello', { name: this._getMyOnlineName() });
+          };
+          sendHello();
+          let retries = 0;
+          clearInterval(this.onlineHelloTimer);
+          this.onlineHelloTimer = setInterval(() => {
+            retries++;
+            if (!this.onlineInRoom || this.onlinePeerConnected) {
+              clearInterval(this.onlineHelloTimer);
+              this.onlineHelloTimer = null;
+              return;
+            }
+            // 手动输入房间号（未带 &sv=）时，若当前线路 2 次握手无回音，自动轮询其他中继节点寻房！
+            if (!this.onlineGuestHasExplicitSv && retries === 2 && Online && Online.RELAY_SERVERS.length > 1) {
+              const tried = this.onlineGuestTriedServers || new Set();
+              tried.add(this.onlineClient.serverIndex);
+              let nextSv = -1;
+              for (let s = 0; s < Online.RELAY_SERVERS.length; s++) {
+                if (!tried.has(s)) { nextSv = s; break; }
+              }
+              if (nextSv >= 0) {
+                tried.add(nextSv);
+                this.onlineGuestTriedServers = tried;
+                clearInterval(this.onlineHelloTimer);
+                this.onlineHelloTimer = null;
+                this.setCoach(`正在切换备用线路搜寻房间 ${this.onlineClient.roomCode}…`);
+                this.onlineClient.connectRoom(this.onlineClient.roomCode, 'guest', nextSv, false);
+                return;
+              }
+            }
+            if (retries > 15) {
+              clearInterval(this.onlineHelloTimer);
+              this.onlineHelloTimer = null;
+              this._setOnlinePill('🟠 未找到房主', 'warn');
+              this.setCoach('暂未收到房主回应，请确认房间号正确且房主仍在房间内（建议直接点房主复制的邀请链接）。');
+              return;
+            }
+            sendHello();
+          }, 1800);
+        }
+      } else if (state === 'reconnecting') {
+        this._setOnlinePill('🟠 正在重连…', 'warn');
+        if (note) this.setCoach(note);
+      } else if (state === 'connecting') {
+        this._setOnlinePill('🟡 连接中…', 'waiting');
+      }
+    }
+
+    _startOnlineHeartbeats() {
+      clearInterval(this.onlineHbTimer);
+      clearInterval(this.onlineWatchdogTimer);
+      this.onlineHbTimer = setInterval(() => {
+        if (!this.onlineInRoom || !this.onlineClient || this.onlineClient.state !== 'connected') return;
+        this.onlineClient.send('hb', {
+          name: this._getMyOnlineName(),
+          role: this.onlineRole,
+          round: this.onlineRound,
+          ply: this.moveHistory.length,
+        });
+      }, 5000);
+
+      this.onlineWatchdogTimer = setInterval(() => {
+        if (!this.onlineInRoom || !this.onlinePeerConnected || !this.onlineLastPeerHb) return;
+        const idleMs = Date.now() - this.onlineLastPeerHb;
+        if (idleMs > 18000) {
+          this._setOnlinePill('🟠 对方信号弱', 'warn');
+        }
+      }, 4000);
+    }
+
+    _broadcastOnlineSync() {
+      if (!this.onlineClient || !this.onlineInRoom) return;
+      this.onlineClient.send('sync', {
+        hostId: this.onlineHostId,
+        hostName: this.onlineHostName,
+        hostSide: this.onlineHostSide,
+        guestId: this.onlineGuestId,
+        guestName: this.onlineGuestName,
+        startFen: this.startFen,
+        coords: this.moveHistory.map((m) => m.coord),
+        gameOver: this.gameOver,
+        gameResult: this.gameResult,
+        round: this.onlineRound,
+      });
+    }
+
+    _applyOnlineSnapshot(snap) {
+      const prevCoords = this.moveHistory.map((m) => m.coord);
+      const nextCoords = Array.isArray(snap.coords) ? snap.coords : [];
+      const samePrefix = prevCoords.length === nextCoords.length
+        && prevCoords.every((c, i) => c === nextCoords[i])
+        && this.startFen === (snap.startFen || E.INITIAL_FEN);
+
+      if (!samePrefix) {
+        const pos = E.createPosition(snap.startFen || E.INITIAL_FEN);
+        const hist = [];
+        const meta = [{ hash: E.hashKey(pos.hashLo, pos.hashHi), moverSide: 0, gaveCheck: false }];
+        for (let i = 0; i < nextCoords.length; i++) {
+          const mv = E.coordToMove(pos, nextCoords[i]);
+          const legal = E.generateLegalMoves(pos, false);
+          if (!mv || legal.indexOf(mv) === -1) break;
+          const moverSide = pos.side;
+          const chinese = E.moveToChinese(pos, mv);
+          const cap = E.moveCaptured(mv);
+          E.makeMove(pos, mv);
+          const gaveCheck = E.isInCheck(pos, pos.side);
+          const hk = E.hashKey(pos.hashLo, pos.hashHi);
+          hist.push({
+            move: mv,
+            chinese,
+            coord: nextCoords[i],
+            side: moverSide,
+            captured: cap,
+            gaveCheck,
+            fenAfter: E.toFEN(pos),
+            hashAfter: hk,
+          });
+          meta.push({ hash: hk, moverSide, gaveCheck });
+        }
+
+        this.startFen = snap.startFen || E.INITIAL_FEN;
+        this.pos = pos;
+        this.moveHistory = hist;
+        this.historyMeta = meta;
+        this.selectedSq = -1;
+        this.legalTargets = [];
+        this.hintArrow = null;
+        this.replayIndex = null;
+        this.dom.replayBanner.classList.remove('visible');
+      }
+
+      this.gameOver = !!snap.gameOver;
+      this.gameResult = snap.gameResult || null;
+      if (!this.gameOver) {
+        this.dom.gameoverCard.classList.remove('visible');
+      }
+
+      // 同步开局标签
+      const coordsNow = this.moveHistory.map((m) => m.coord);
+      const book = coordsNow.length > 0 ? this.localAI.queryOpeningBook(coordsNow, null) : { openingName: '' };
+      if (book.openingName) {
+        this.dom.openingTag.textContent = '布局：' + book.openingName;
+        this.dom.openingTag.classList.add('visible');
+      } else {
+        this.dom.openingTag.classList.remove('visible');
+      }
+
+      this._syncBoardVisuals();
+      this._renderMoveList();
+      this._updatePlayerStrips();
+      this._updateActionButtons();
+    }
+
+    _handleOnlineMessage(msg) {
+      if (!this.onlineInRoom || this.mode !== 'online') return;
+      this.onlineLastPeerHb = Date.now();
+      const myId = this.onlineClient.peerId;
+
+      if (msg.type === 'hello') {
+        if (this.onlineRole === 'host') {
+          const isNewGuest = !this.onlineGuestId || this.onlineGuestId === msg.senderId;
+          if (isNewGuest) {
+            const firstJoin = !this.onlinePeerConnected;
+            this.onlineGuestId = msg.senderId;
+            this.onlineGuestName = msg.name || '好友';
+            this.onlinePeerConnected = true;
+            this._setOnlinePill('🟢 联机对弈中', 'ready');
+            if (firstJoin) {
+              this.sound.playHint();
+              const turnTip = this.pos.side === this.onlineMySide ? '轮到你落子！' : '等待对方落子…';
+              this.setCoach(`好友「${this.onlineGuestName}」已入座！对局开始，${turnTip}`);
+            }
+            this._updatePlayerStrips();
+            this._updateActionButtons();
+          }
+          this._broadcastOnlineSync();
+        }
+        return;
+      }
+
+      if (msg.type === 'sync') {
+        const wasConnected = this.onlinePeerConnected;
+        const prevRound = this.onlineRound;
+        this.onlineHostId = msg.hostId;
+        this.onlineHostName = msg.hostName || '房主';
+        this.onlineHostSide = msg.hostSide === E.BLACK ? E.BLACK : E.RED;
+        this.onlineGuestId = msg.guestId || '';
+        this.onlineGuestName = msg.guestName || '好友';
+        this.onlineRound = msg.round || 1;
+
+        if (this.onlineHelloTimer) {
+          clearInterval(this.onlineHelloTimer);
+          this.onlineHelloTimer = null;
+        }
+
+        if (msg.guestId === myId) {
+          this.onlineRole = 'guest';
+          this.onlineMySide = -this.onlineHostSide;
+          this.onlinePeerConnected = true;
+          this._setOnlinePill('🟢 联机对弈中', 'ready');
+        } else if (msg.hostId === myId) {
+          this.onlineRole = 'host';
+          this.onlineMySide = this.onlineHostSide;
+          this.onlinePeerConnected = !!msg.guestId;
+          this._setOnlinePill(this.onlinePeerConnected ? '🟢 联机对弈中' : '🟡 等待好友加入', this.onlinePeerConnected ? 'ready' : 'waiting');
+        } else {
+          this.onlineRole = 'spectator';
+          this.onlineMySide = 0;
+          this.onlinePeerConnected = true;
+          this._setOnlinePill('👀 观战席', 'ready');
+        }
+
+        this.flipped = this.onlineMySide === E.BLACK;
+        this.renderer.setFlipped(this.flipped);
+        this._applyOnlineSnapshot(msg);
+
+        if (!wasConnected && this.onlinePeerConnected) {
+          this.sound.playHint();
+          if (this.onlineRole === 'spectator') {
+            this.setCoach(`房间已满，已进入实时观战模式（红方 vs 黑方）。`);
+          } else {
+            const sideStr = this.onlineMySide === E.RED ? '执红先手' : '执黑后手';
+            const turnStr = this.pos.side === this.onlineMySide ? '轮到你落子！' : '等待对方先走…';
+            this.setCoach(`已加入房间！你「${sideStr}」，对阵「${this.onlineHostName}」，${turnStr}`);
+          }
+        } else if (this.onlineRound > prevRound) {
+          this.sound.playSelect();
+          const sideStr = this.onlineMySide === E.RED ? '执红先手' : '执黑后手';
+          this.setCoach(`第 ${this.onlineRound} 局开始！红黑互换，本局你「${sideStr}」！`);
+        }
+        return;
+      }
+
+      if (msg.type === 'sync_req') {
+        if (this.onlineRole === 'host' || (this.onlineRole === 'guest' && this.moveHistory.length > 0)) {
+          this._broadcastOnlineSync();
+        }
+        return;
+      }
+
+      if (msg.type === 'hb') {
+        if (this.onlinePeerConnected) {
+          this._setOnlinePill(this.onlineRole === 'spectator' ? '👀 观战席' : '🟢 联机对弈中', 'ready');
+        }
+        // 自动防漏步自愈：如果检测到对方局次或步数领先，立即拉取全量同步
+        if ((msg.round && msg.round > this.onlineRound) || (msg.round === this.onlineRound && msg.ply > this.moveHistory.length)) {
+          this.onlineClient.send('sync_req', {});
+        }
+        return;
+      }
+
+      if (msg.type === 'move') {
+        if (msg.round && msg.round !== this.onlineRound) {
+          this.onlineClient.send('sync_req', {});
+          return;
+        }
+        if (msg.ply === this.moveHistory.length + 1) {
+          if (this.replayIndex !== null) this.setReplayIndex(null);
+          const mv = E.coordToMove(this.pos, msg.coord);
+          const legal = E.generateLegalMoves(this.pos, false);
+          if (mv && legal.indexOf(mv) !== -1) {
+            this._executeMove(mv, false, { fromRemote: true });
+          } else {
+            this.onlineClient.send('sync_req', {});
+          }
+        } else if (msg.ply > this.moveHistory.length + 1) {
+          this.onlineClient.send('sync_req', {});
+        }
+        return;
+      }
+
+      if (msg.type === 'undo_req' && this.onlineRole !== 'spectator') {
+        this._showOnlinePendingReq('undo', msg.fromSide, msg.name || '好友', `「${msg.name || '好友'}」请求悔棋，是否同意？`);
+        return;
+      }
+
+      if (msg.type === 'undo_resp') {
+        if (msg.accept) {
+          this.setCoach('好友同意了你的悔棋请求，棋局已退回！');
+        } else {
+          this.sound.playIllegal();
+          this.setCoach('好友婉拒了悔棋请求，落子无悔继续大战！');
+        }
+        return;
+      }
+
+      if (msg.type === 'draw_req' && this.onlineRole !== 'spectator') {
+        this._showOnlinePendingReq('draw', msg.fromSide, msg.name || '好友', `「${msg.name || '好友'}」提议握手言和，是否同意？`);
+        return;
+      }
+
+      if (msg.type === 'draw_resp') {
+        if (msg.accept) {
+          this._finishGame({ over: true, winner: 0, reason: 'draw_agreed', reasonText: '双方协议握手言和' });
+        } else {
+          this.sound.playIllegal();
+          this.setCoach('好友拒绝了和棋提议，看来还要决一胜负！');
+        }
+        return;
+      }
+
+      if (msg.type === 'rematch_req' && this.onlineRole !== 'spectator') {
+        this._showOnlinePendingReq('rematch', msg.fromSide, msg.name || '好友', `「${msg.name || '好友'}」邀请换先再来一局！`);
+        return;
+      }
+
+      if (msg.type === 'rematch_resp') {
+        if (!msg.accept) {
+          this.setCoach('好友暂未开启新一局。');
+        }
+        return;
+      }
+
+      if (msg.type === 'resign') {
+        if (!this.gameOver) {
+          const loser = msg.loserSide === E.RED ? E.RED : E.BLACK;
+          this._finishGame({
+            over: true,
+            winner: -loser,
+            reason: 'resign',
+            reasonText: (loser === E.RED ? '红方' : '黑方') + '投子认负',
+          });
+        }
+        return;
+      }
+
+      if (msg.type === 'chat') {
+        this.sound.playHint();
+        this.setCoach(`💬 ${msg.name || '好友'}：「${msg.text}」`);
+        return;
+      }
+
+      if (msg.type === 'leave') {
+        if (msg.senderId === this.onlineGuestId || msg.senderId === this.onlineHostId) {
+          this.onlinePeerConnected = false;
+          if (msg.senderId === this.onlineGuestId) this.onlineGuestId = '';
+          this._setOnlinePill('🟠 对方已离开', 'warn');
+          this._updatePlayerStrips();
+          this._updateActionButtons();
+          this.setCoach(`「${msg.name || '好友'}」已退出房间。你可以继续等待重新加入或退出房间。`);
+        }
+      }
+    }
+
+    _showOnlinePendingReq(type, fromSide, fromName, text) {
+      this.onlinePendingReq = { type, fromSide, fromName };
+      this.dom.onlineReqText.textContent = text;
+      this.dom.onlineReqBar.classList.remove('hidden');
+      this.sound.playHint();
+      this.setCoach(text);
+    }
+
+    _clearOnlinePendingReq() {
+      this.onlinePendingReq = null;
+      if (this.dom.onlineReqBar) this.dom.onlineReqBar.classList.add('hidden');
+    }
+
+    requestOnlineUndo() {
+      if (!this.onlineInRoom || !this.onlinePeerConnected || this.moveHistory.length === 0 || this.gameOver) return;
+      this.onlineClient.send('undo_req', { fromSide: this.onlineMySide, name: this._getMyOnlineName() });
+      this.sound.playSelect();
+      this.setCoach('已向好友发出悔棋请求，等待对方同意…');
+    }
+
+    requestOnlineDraw() {
+      if (!this.onlineInRoom || !this.onlinePeerConnected || this.gameOver) return;
+      this.onlineClient.send('draw_req', { fromSide: this.onlineMySide, name: this._getMyOnlineName() });
+      this.sound.playSelect();
+      this.setCoach('已向好友提议握手言和，等待对方回应…');
+    }
+
+    requestOnlineRematch() {
+      if (!this.onlineInRoom || !this.onlinePeerConnected) return;
+      this.onlineClient.send('rematch_req', { fromSide: this.onlineMySide, name: this._getMyOnlineName() });
+      this.sound.playSelect();
+      this.setCoach('已向好友发出「换先再来一局」邀请，等待对方确认…');
+    }
+
+    _respondOnlineRequest(accept) {
+      const req = this.onlinePendingReq;
+      this._clearOnlinePendingReq();
+      if (!req || !this.onlineClient) return;
+
+      if (req.type === 'undo') {
+        this.onlineClient.send('undo_resp', { accept });
+        if (accept) {
+          const stepsBack = (this.pos.side === req.fromSide && this.moveHistory.length >= 2) ? 2 : 1;
+          const targetLen = Math.max(0, this.moveHistory.length - stepsBack);
+          const nextCoords = this.moveHistory.slice(0, targetLen).map((m) => m.coord);
+          this._applyOnlineSnapshot({ startFen: this.startFen, coords: nextCoords, gameOver: false, gameResult: null });
+          this._broadcastOnlineSync();
+          this.sound.playSelect();
+          this.setCoach('已同意好友悔棋，局面已同步退回。');
+        } else {
+          this.setCoach('已拒绝悔棋请求，继续对弈！');
+        }
+      } else if (req.type === 'draw') {
+        this.onlineClient.send('draw_resp', { accept });
+        if (accept) {
+          this._finishGame({ over: true, winner: 0, reason: 'draw_agreed', reasonText: '双方协议握手言和' });
+        } else {
+          this.setCoach('已拒绝和棋，继续战斗！');
+        }
+      } else if (req.type === 'rematch') {
+        this.onlineClient.send('rematch_resp', { accept });
+        if (accept) {
+          // 自动红黑互换先手开启下一局
+          this.onlineHostSide = -this.onlineHostSide;
+          this.onlineMySide = this.onlineRole === 'host' ? this.onlineHostSide : -this.onlineHostSide;
+          this.onlineRound++;
+          this.flipped = this.onlineMySide === E.BLACK;
+          this.renderer.setFlipped(this.flipped);
+          this._resetBoardOnly(E.INITIAL_FEN);
+          this._updatePlayerStrips();
+          this._updateActionButtons();
+          this._broadcastOnlineSync();
+          this.sound.playSelect();
+          const sideStr = this.onlineMySide === E.RED ? '执红先手' : '执黑后手';
+          this.setCoach(`第 ${this.onlineRound} 局开始！红黑互换，本局你「${sideStr}」！`);
+        }
+      }
+    }
+
+    sendQuickChat(phrase) {
+      if (!this.onlineInRoom || !this.onlineClient) return;
+      if (!this.onlinePeerConnected) {
+        this.setCoach('好友进房后就能互相喊话啦！');
+        return;
+      }
+      const name = this._getMyOnlineName();
+      this.onlineClient.send('chat', { name, text: phrase });
+      this.sound.playSelect();
+      this.setCoach(`💬 你：「${phrase}」`);
     }
   }
 

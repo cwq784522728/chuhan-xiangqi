@@ -20,10 +20,13 @@
 
       <nav class="mode-tabs" role="tablist" aria-label="对局模式">
         <button class="mode-tab active" data-mode="ai" role="tab">人机对弈</button>
+        <button class="mode-tab" data-mode="online" role="tab">
+          好友联机 <span class="online-dot hidden" id="nav-online-dot"></span>
+        </button>
         <button class="mode-tab" data-mode="endgame" role="tab">
           残局闯关 <span class="tab-pill" id="solved-badge">0/12</span>
         </button>
-        <button class="mode-tab" data-mode="pvp" role="tab">双人对弈</button>
+        <button class="mode-tab" data-mode="pvp" role="tab">同屏双人</button>
       </nav>
 
       <div class="topbar-tools">
@@ -165,6 +168,65 @@
           <div class="endgame-grid" id="endgame-grid"></div>
         </div>
 
+        <!-- 1D. 好友远程联机卡 -->
+        <div class="panel-card hidden" id="card-online-panel">
+          <!-- 未进房：建房 / 输码加入 -->
+          <div id="online-lobby">
+            <div class="card-header">
+              <span class="card-title">🌐 好友远程联机</span>
+              <span class="card-subtitle">免注册 · 链接直进</span>
+            </div>
+            <div class="setting-row" style="margin-top: 0;">
+              <span>我的昵称</span>
+              <input type="text" class="online-input" id="online-nickname" maxlength="10" placeholder="输入昵称" />
+            </div>
+            <div class="setting-row">
+              <span>房主执子</span>
+              <div class="pill-group" id="online-host-side">
+                <button class="pill-opt active" data-side="1">执红先手</button>
+                <button class="pill-opt" data-side="-1">执黑后手</button>
+              </div>
+            </div>
+            <button class="action-btn primary online-full-btn" id="btn-online-create">🏠 创建联机房间</button>
+            <div class="online-divider"><span>或输入好友房间号</span></div>
+            <div class="online-join-row">
+              <input type="text" class="online-input room-code-input" id="online-room-input" maxlength="8" placeholder="6位房间号" />
+              <button class="action-btn" id="btn-online-join">🚪 加入</button>
+            </div>
+          </div>
+
+          <!-- 已进房：房间码、邀请链接、状态与互动 -->
+          <div id="online-room-box" class="hidden">
+            <div class="online-room-top">
+              <div>
+                <div class="card-subtitle">房间号（发给好友即可进房）</div>
+                <div class="online-room-code" id="online-code-display">------</div>
+              </div>
+              <span class="online-status-pill waiting" id="online-status-pill">连接中…</span>
+            </div>
+
+            <div class="online-room-btns">
+              <button class="action-btn primary" id="btn-online-copy">📋 复制邀请链接</button>
+              <button class="action-btn danger" id="btn-online-leave">退出房间</button>
+            </div>
+
+            <!-- 协商请求条（悔棋 / 求和 / 再来一局） -->
+            <div class="online-req-bar hidden" id="online-req-bar">
+              <div class="online-req-text" id="online-req-text">好友请求悔棋，是否同意？</div>
+              <div class="online-req-actions">
+                <button class="pill-opt active" id="btn-req-accept">同意</button>
+                <button class="pill-opt" id="btn-req-reject">拒绝</button>
+              </div>
+            </div>
+
+            <!-- 快捷棋桌喊话 -->
+            <div class="online-chat-section">
+              <div class="card-subtitle" style="margin-bottom: 5px;">快捷喊话</div>
+              <div class="quick-chat-grid" id="online-quick-chat"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- 1C. 双人同屏设置卡 -->
         <div class="panel-card hidden" id="card-pvp-panel">
           <div class="card-header">
@@ -290,6 +352,7 @@
   <script src="src/endgames.js"></script>
   <script src="src/sound.js"></script>
   <script src="src/board.js"></script>
+  <script src="src/online.js"></script>
   <script src="src/app.js"></script>
 </body>
 </html>

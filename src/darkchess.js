@@ -720,13 +720,39 @@
     joinOnlineRoom(code, false);
   });
 
+  function copyTextFallback(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    document.body.removeChild(ta);
+    return ok;
+  }
+
   $('btn-online-copy').addEventListener('click', () => {
-    if (!onlineRoomCode) return;
-    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).catch(() => {});
+    if (!onlineRoomCode) {
+      setCoach('当前没有房间号，请先创建或加入房间。');
+      return;
     }
-    setCoach('邀请链接已复制：' + url);
+    const url = location.href.split('?')[0] + '?room=' + encodeURIComponent(onlineRoomCode);
+    const done = (ok) => {
+      if (ok) {
+        setCoach('邀请链接已复制：' + url);
+      } else {
+        setCoach('自动复制失败，请手动复制：' + url);
+        window.prompt('请手动复制邀请链接：', url);
+      }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => done(true)).catch(() => done(copyTextFallback(url)));
+    } else {
+      done(copyTextFallback(url));
+    }
   });
 
   $('btn-online-leave').addEventListener('click', () => {

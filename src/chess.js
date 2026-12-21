@@ -545,9 +545,9 @@
   if (typeof document === 'undefined') return;
 
   const THEMES = {
-    wood: { light: '#f0d9b5', dark: '#b58863', border: '#6e4a2b', coord: '#6e4a2b', last: 'rgba(247, 219, 89, 0.45)', sel: 'rgba(72, 168, 96, 0.48)' },
-    ink:  { light: '#f4efe6', dark: '#b9b1a3', border: '#55504a', coord: '#55504a', last: 'rgba(196, 152, 74, 0.35)', sel: 'rgba(92, 130, 118, 0.45)' },
-    night:{ light: '#66717e', dark: '#39424d', border: '#1d232a', coord: '#aab4bf', last: 'rgba(232, 190, 92, 0.32)', sel: 'rgba(92, 178, 128, 0.42)' },
+    wood: { frame: '#59371e', light: '#f1dcb8', dark: '#b58458', border: '#4e2e17', coord: '#f3e1c2', last: 'rgba(247, 211, 72, 0.48)', sel: 'rgba(56, 178, 108, 0.52)' },
+    ink:  { frame: '#59534b', light: '#f6f2ea', dark: '#bdb5a7', border: '#46413b', coord: '#f0ebe1', last: 'rgba(202, 152, 62, 0.38)', sel: 'rgba(72, 138, 118, 0.45)' },
+    night:{ frame: '#161c28', light: '#68778c', dark: '#364152', border: '#0f141e', coord: '#b8c4d4', last: 'rgba(240, 194, 72, 0.36)', sel: 'rgba(66, 184, 131, 0.44)' },
   };
 
   const DIFF_DESC = {
@@ -563,7 +563,9 @@
   let state = createInitialState();
   let history = []; // [{ state, move, san }]
   let mode = 'ai'; // 'ai' | 'online' | 'pvp'
-  let theme = 'wood';
+  let theme = root.BoardHubTheme ? root.BoardHubTheme.get('wood') : 'wood';
+  document.body.setAttribute('data-theme', theme);
+  document.querySelectorAll('.theme-btn').forEach((b) => b.classList.toggle('active', b.dataset.theme === theme));
   let aiLevel = 2;
   let playerSide = WHITE;
   let flipped = false;
@@ -574,6 +576,9 @@
   let pendingPromo = null; // { from, to, moves }
   let aiTimer = null;
   let soundEnabled = true;
+  let glideAnim = null; // { piece, fromSq, toSq, start, dur }
+  let vfxRaf = null;
+  const vfx = root.BoardVFX ? new root.BoardVFX() : null;
 
   const soundEngine = root.XiangqiSound ? new root.XiangqiSound() : null;
 
@@ -582,11 +587,22 @@
   let onlineRoomCode = null;
   let onlineHostSide = WHITE;
   let myOnlineSide = WHITE;
+  let onlineRole = ''; // 'host' | 'guest' | 'spectator'
+  let onlineHostName = '房主';
+  let onlineGuestName = '好友';
+  let onlineGuestId = '';
+  let onlinePendingReq = null; // { type: 'undo'|'draw'|'rematch', fromSide, name }
   let onlineConnected = false;
   let onlinePeerConnected = false;
   let onlineRound = 1;
   let onlineHbTimer = null;
   let onlineHelloTimer = null;
+  let onlineGuestTriedServers = new Set();
+
+  function getMyOnlineName() {
+    const v = ($('online-nickname') && $('online-nickname').value || '').trim();
+    return v || (onlineRole === 'host' ? '房主' : '好友');
+  }
 
   function playSound(type) {
     if (!soundEnabled || !soundEngine) return;
@@ -647,8 +663,18 @@
       $('name-top').textContent = topSide === WHITE ? '白方（先手）' : '黑方（后手）';
       $('name-bottom').textContent = botSide === WHITE ? '白方（先手）' : '黑方（后手）';
     } else {
-      $('name-top').textContent = topSide === myOnlineSide ? '我' : '好友';
-      $('name-bottom').textContent = botSide === myOnlineSide ? '我' : '好友';
+      const hostTag = onlineHostSide === WHITE ? '白' : '黑';
+      const topIsMe = onlineRole !== 'spectator' && topSide === myOnlineSide;
+      const botIsMe = onlineRole !== 'spectator' && botSide === myOnlineSide;
+      const nameForSide = (sd) => {
+        if (onlineRole === 'spectator') return (sd === onlineHostSide ? onlineHostName : onlineGuestName) + (sd === WHITE ? '（白）' : '（黑）');
+        if (sd === myOnlineSide) return `${getMyOnlineName()}（我·执${sd === WHITE ? '白' : '黑'}）`;
+        const opp = onlineRole === 'host' ? (onlinePeerConnected ? onlineGuestName : '等待好友…') : onlineHostName;
+        return `${opp}（执${sd === WHITE ? '白' : '黑'}）`;
+      };
+      $('name-top').textContent = topIsMe ? nameForSide(topSide) : nameForSide(topSide);
+      $('name-bottom').textContent = botIsMe ? nameForSide(botSide) : nameForSide(botSide);
+      void hostTag;
     }
 
     $('cap-top').textContent = formatCaptured(topSide === WHITE ? state.capturedByWhite : state.capturedByBlack);
@@ -676,7 +702,7 @@
     list.scrollTop = list.scrollHeight;
     $('move-count-label').textContent = `共 ${history.length} 步`;
     const undoBtn = $('btn-undo');
-    if (undoBtn) undoBtn.disabled = history.length === 0 || mode === 'online';
+    if (undoBtn) undoBtn.disabled = history.length === 0 || (mode === 'online' && onlineRole === 'spectator');
   }
 
   function showGameOver(title, desc) {
@@ -710,7 +736,7 @@
 
   function screenToSq(x, y) {
     const size = parseFloat(canvas.style.width) || canvas.clientWidth;
-    const margin = Math.round(size * 0.055);
+    const margin = Math.round(size * 0.058);
     const cell = (size - margin * 2) / 8;
     const dc = Math.floor((x - margin) / cell);
     const dr = Math.floor((y - margin) / cell);
@@ -720,13 +746,232 @@
     return rcToSq(r, c);
   }
 
+  // ===================== 精品 Staunton 矢量国际象棋棋子绘制 =====================
+  function drawStauntonPiece(piece, cx, cy, cell, lifted) {
+    const isW = piece > 0;
+    const type = Math.abs(piece);
+    const s = cell * (lifted ? 0.44 : 0.41);
+
+    ctx.save();
+    ctx.translate(cx, cy + (lifted ? -cell * 0.06 : 0));
+
+    // 立体底部阴影
+    ctx.save();
+    ctx.fillStyle = lifted ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.92 + (lifted ? 5 : 1), s * 0.72, s * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 金属/象牙质感垂直渐变
+    const grad = ctx.createLinearGradient(-s * 0.6, -s, s * 0.6, s);
+    if (isW) {
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.45, '#fbf4e4');
+      grad.addColorStop(1, '#d8c39e');
+    } else {
+      grad.addColorStop(0, '#49505b');
+      grad.addColorStop(0.42, '#242930');
+      grad.addColorStop(1, '#0e1014');
+    }
+    const strokeCol = isW ? '#3c2a1b' : '#e6d6b8';
+    const accentCol = isW ? '#b68b4c' : '#d4af37';
+
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = Math.max(1.4, cell * 0.026);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    function drawBase() {
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.68, s * 0.86);
+      ctx.quadraticCurveTo(-s * 0.68, s * 0.64, -s * 0.48, s * 0.58);
+      ctx.lineTo(s * 0.48, s * 0.58);
+      ctx.quadraticCurveTo(s * 0.68, s * 0.64, s * 0.68, s * 0.86);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // 装饰金环
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.56, s * 0.75);
+      ctx.lineTo(s * 0.56, s * 0.75);
+      ctx.strokeStyle = accentCol;
+      ctx.lineWidth = Math.max(1.1, cell * 0.02);
+      ctx.stroke();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(1.4, cell * 0.026);
+    }
+
+    if (type === P) {
+      // 兵：弧形颈部 + 圆头
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.46, s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.22, s * 0.12, -s * 0.22, -s * 0.14);
+      ctx.lineTo(s * 0.22, -s * 0.14);
+      ctx.quadraticCurveTo(s * 0.22, s * 0.12, s * 0.46, s * 0.6);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.34, s * 0.3, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      drawBase();
+    } else if (type === R) {
+      // 车：城堡箭垛 + 锥形塔身
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.44, s * 0.6);
+      ctx.lineTo(-s * 0.36, -s * 0.32);
+      ctx.lineTo(-s * 0.5, -s * 0.42);
+      ctx.lineTo(-s * 0.5, -s * 0.78);
+      ctx.lineTo(-s * 0.24, -s * 0.78);
+      ctx.lineTo(-s * 0.24, -s * 0.58);
+      ctx.lineTo(-s * 0.12, -s * 0.58);
+      ctx.lineTo(-s * 0.12, -s * 0.78);
+      ctx.lineTo(s * 0.12, -s * 0.78);
+      ctx.lineTo(s * 0.12, -s * 0.58);
+      ctx.lineTo(s * 0.24, -s * 0.58);
+      ctx.lineTo(s * 0.24, -s * 0.78);
+      ctx.lineTo(s * 0.5, -s * 0.78);
+      ctx.lineTo(s * 0.5, -s * 0.42);
+      ctx.lineTo(s * 0.36, -s * 0.32);
+      ctx.lineTo(s * 0.44, s * 0.6);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      drawBase();
+    } else if (type === N) {
+      // 马：经典 Staunton 雕塑骏马侧影
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.46, s * 0.62);
+      ctx.quadraticCurveTo(-s * 0.52, s * 0.08, -s * 0.28, -s * 0.24);
+      ctx.lineTo(-s * 0.56, -s * 0.14);
+      ctx.quadraticCurveTo(-s * 0.66, -s * 0.28, -s * 0.48, -s * 0.48);
+      ctx.lineTo(-s * 0.18, -s * 0.72);
+      ctx.lineTo(-s * 0.08, -s * 0.92);
+      ctx.lineTo(s * 0.08, -s * 0.76);
+      ctx.quadraticCurveTo(s * 0.46, -s * 0.68, s * 0.5, -s * 0.18);
+      ctx.quadraticCurveTo(s * 0.54, s * 0.28, s * 0.46, s * 0.62);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      // 眼睛与鬃毛装饰线
+      ctx.fillStyle = strokeCol;
+      ctx.beginPath();
+      ctx.arc(-s * 0.22, -s * 0.46, s * 0.06, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(s * 0.14, -s * 0.54);
+      ctx.quadraticCurveTo(s * 0.32, -s * 0.2, s * 0.24, s * 0.36);
+      ctx.strokeStyle = accentCol;
+      ctx.stroke();
+      ctx.strokeStyle = strokeCol;
+      ctx.fillStyle = grad;
+      drawBase();
+    } else if (type === B) {
+      // 象：水滴主教冠 + 斜切口 + 顶珠
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.44, s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.34, s * 0.12, -s * 0.36, -s * 0.12);
+      ctx.quadraticCurveTo(-s * 0.4, -s * 0.58, 0, -s * 0.78);
+      ctx.quadraticCurveTo(s * 0.4, -s * 0.58, s * 0.36, -s * 0.12);
+      ctx.quadraticCurveTo(s * 0.34, s * 0.12, s * 0.44, s * 0.6);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      // 冠顶小珠
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.86, s * 0.11, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+
+      // 经典斜切口
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.06, -s * 0.52);
+      ctx.lineTo(s * 0.22, -s * 0.22);
+      ctx.strokeStyle = accentCol;
+      ctx.lineWidth = Math.max(1.8, cell * 0.036);
+      ctx.stroke();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(1.4, cell * 0.026);
+      drawBase();
+    } else if (type === Q) {
+      // 后：五尖皇冠 + 五颗冠珠
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.46, s * 0.6);
+      ctx.lineTo(-s * 0.64, -s * 0.54);
+      ctx.lineTo(-s * 0.32, -s * 0.12);
+      ctx.lineTo(-s * 0.34, -s * 0.7);
+      ctx.lineTo(-s * 0.1, -s * 0.16);
+      ctx.lineTo(0, -s * 0.78);
+      ctx.lineTo(s * 0.1, -s * 0.16);
+      ctx.lineTo(s * 0.34, -s * 0.7);
+      ctx.lineTo(s * 0.32, -s * 0.12);
+      ctx.lineTo(s * 0.64, -s * 0.54);
+      ctx.lineTo(s * 0.46, s * 0.6);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      const tips = [[-0.64, -0.58], [-0.34, -0.74], [0, -0.82], [0.34, -0.74], [0.64, -0.58]];
+      ctx.fillStyle = accentCol;
+      for (const [tx, ty] of tips) {
+        ctx.beginPath();
+        ctx.arc(s * tx, s * ty, s * 0.09, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.fillStyle = grad;
+      drawBase();
+    } else if (type === K) {
+      // 王：拱形王冠 + 顶部十字架
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.46, s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.64, -s * 0.05, -s * 0.54, -s * 0.34);
+      ctx.quadraticCurveTo(-s * 0.42, -s * 0.62, -s * 0.1, -s * 0.42);
+      ctx.lineTo(0, -s * 0.56);
+      ctx.lineTo(s * 0.1, -s * 0.42);
+      ctx.quadraticCurveTo(s * 0.42, -s * 0.62, s * 0.54, -s * 0.34);
+      ctx.quadraticCurveTo(s * 0.64, -s * 0.05, s * 0.46, s * 0.6);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      // 顶部十字架
+      ctx.strokeStyle = accentCol;
+      ctx.lineWidth = Math.max(2.2, cell * 0.045);
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.54); ctx.lineTo(0, -s * 0.94);
+      ctx.moveTo(-s * 0.22, -s * 0.78); ctx.lineTo(s * 0.22, -s * 0.78);
+      ctx.stroke();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(1.4, cell * 0.026);
+      drawBase();
+    }
+
+    ctx.restore();
+  }
+
+  function startVisualLoop() {
+    if (vfxRaf) return;
+    const step = () => {
+      vfxRaf = null;
+      const now = performance.now();
+      if (glideAnim && now - glideAnim.start >= glideAnim.dur) {
+        glideAnim = null;
+      }
+      resizeAndDraw();
+      if (glideAnim || (vfx && vfx.hasActive())) {
+        vfxRaf = requestAnimationFrame(step);
+      }
+    };
+    vfxRaf = requestAnimationFrame(step);
+  }
+
   function drawBoard(size) {
     const t = THEMES[theme] || THEMES.wood;
-    const margin = Math.round(size * 0.055);
+    const margin = Math.round(size * 0.058);
     const cell = (size - margin * 2) / 8;
 
     ctx.clearRect(0, 0, size, size);
-    ctx.fillStyle = t.light;
+    // 质感木框/黑曜石边框底板
+    ctx.fillStyle = t.frame;
     ctx.fillRect(0, 0, size, size);
 
     // 棋盘格
@@ -748,11 +993,14 @@
       }
     }
 
-    // 选中格高亮
+    // 选中格高亮 + 金色内框
     if (selectedSq >= 0) {
       const p = sqToScreen(selectedSq, margin, cell);
       ctx.fillStyle = t.sel;
       ctx.fillRect(p.x, p.y, cell, cell);
+      ctx.strokeStyle = 'rgba(255, 224, 110, 0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(p.x + 2, p.y + 2, cell - 4, cell - 4);
     }
 
     // 将军红光
@@ -760,53 +1008,49 @@
       const kSq = findKing(state, state.side);
       if (kSq >= 0) {
         const p = sqToScreen(kSq, margin, cell);
-        const grad = ctx.createRadialGradient(p.x + cell / 2, p.y + cell / 2, cell * 0.08, p.x + cell / 2, p.y + cell / 2, cell * 0.55);
-        grad.addColorStop(0, 'rgba(220, 48, 36, 0.85)');
-        grad.addColorStop(1, 'rgba(220, 48, 36, 0)');
+        const grad = ctx.createRadialGradient(p.x + cell / 2, p.y + cell / 2, cell * 0.08, p.x + cell / 2, p.y + cell / 2, cell * 0.56);
+        grad.addColorStop(0, 'rgba(235, 38, 30, 0.9)');
+        grad.addColorStop(1, 'rgba(235, 38, 30, 0)');
         ctx.fillStyle = grad;
         ctx.fillRect(p.x, p.y, cell, cell);
       }
     }
 
-    // 边框
+    // 内边框
     ctx.strokeStyle = t.border;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.5;
     ctx.strokeRect(margin, margin, cell * 8, cell * 8);
 
     // 坐标
     ctx.fillStyle = t.coord;
-    ctx.font = `600 ${Math.max(10, Math.round(cell * 0.22))}px sans-serif`;
+    ctx.font = `700 ${Math.max(10, Math.round(cell * 0.2))}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < 8; i++) {
       const fileLabel = FILES[flipped ? 7 - i : i];
       const rankLabel = String(flipped ? i + 1 : 8 - i);
-      ctx.fillText(fileLabel, margin + (i + 0.5) * cell, size - margin * 0.45);
-      ctx.fillText(rankLabel, margin * 0.45, margin + (i + 0.5) * cell);
+      ctx.fillText(fileLabel, margin + (i + 0.5) * cell, size - margin * 0.46);
+      ctx.fillText(rankLabel, margin * 0.46, margin + (i + 0.5) * cell);
     }
 
-    // 棋子
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const fontSize = Math.round(cell * 0.78);
-    ctx.font = `${fontSize}px "Segoe UI Symbol", "Apple Symbols", "Noto Color Emoji", serif`;
+    // 矢量 Staunton 棋子
     for (let sq = 0; sq < 64; sq++) {
       const piece = state.board[sq];
       if (piece === EMPTY) continue;
+      if (glideAnim && sq === glideAnim.toSq) continue;
       const p = sqToScreen(sq, margin, cell);
-      const cx = p.x + cell / 2;
-      const cy = p.y + cell / 2 + 2;
-      const isW = piece > 0;
-      ctx.lineWidth = 1.6;
-      if (isW) {
-        ctx.fillStyle = '#fffdf7';
-        ctx.strokeStyle = '#2d231a';
-      } else {
-        ctx.fillStyle = '#1f1d1b';
-        ctx.strokeStyle = '#efe6d5';
-      }
-      ctx.fillText(GLYPHS[piece], cx, cy);
-      ctx.strokeText(GLYPHS[piece], cx, cy);
+      drawStauntonPiece(piece, p.x + cell / 2, p.y + cell / 2, cell, sq === selectedSq);
+    }
+
+    // 滑行动画中的棋子置顶绘制
+    if (glideAnim) {
+      const tProg = Math.min(1, (performance.now() - glideAnim.start) / glideAnim.dur);
+      const ease = 1 - Math.pow(1 - tProg, 3);
+      const fp = sqToScreen(glideAnim.fromSq, margin, cell);
+      const tp = sqToScreen(glideAnim.toSq, margin, cell);
+      const cx = fp.x + (tp.x - fp.x) * ease + cell / 2;
+      const cy = fp.y + (tp.y - fp.y) * ease + cell / 2 - Math.sin(tProg * Math.PI) * cell * 0.14;
+      drawStauntonPiece(glideAnim.piece, cx, cy, cell, true);
     }
 
     // 合法走法提示点
@@ -814,15 +1058,15 @@
       const p = sqToScreen(m.to, margin, cell);
       const cx = p.x + cell / 2, cy = p.y + cell / 2;
       if (state.board[m.to] !== EMPTY || m.enPassant) {
-        ctx.strokeStyle = 'rgba(38, 120, 68, 0.85)';
-        ctx.lineWidth = Math.max(3, cell * 0.08);
+        ctx.strokeStyle = 'rgba(235, 76, 52, 0.88)';
+        ctx.lineWidth = Math.max(3, cell * 0.085);
         ctx.beginPath();
-        ctx.arc(cx, cy, cell * 0.42, 0, Math.PI * 2);
+        ctx.arc(cx, cy, cell * 0.44, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(38, 120, 68, 0.65)';
+        ctx.fillStyle = 'rgba(42, 168, 96, 0.72)';
         ctx.beginPath();
-        ctx.arc(cx, cy, cell * 0.14, 0, Math.PI * 2);
+        ctx.arc(cx, cy, cell * 0.15, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -834,8 +1078,8 @@
       const x1 = f.x + cell / 2, y1 = f.y + cell / 2;
       const x2 = to.x + cell / 2, y2 = to.y + cell / 2;
       const angle = Math.atan2(y2 - y1, x2 - x1);
-      ctx.strokeStyle = 'rgba(218, 165, 32, 0.92)';
-      ctx.fillStyle = 'rgba(218, 165, 32, 0.92)';
+      ctx.strokeStyle = 'rgba(242, 192, 48, 0.94)';
+      ctx.fillStyle = 'rgba(242, 192, 48, 0.94)';
       ctx.lineWidth = Math.max(5, cell * 0.12);
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -849,6 +1093,9 @@
       ctx.closePath();
       ctx.fill();
     }
+
+    // 粒子与冲击波特效层
+    if (vfx) vfx.updateAndDraw(ctx);
   }
 
   function render() {
@@ -858,9 +1105,18 @@
     resizeAndDraw();
   }
 
+  function sqCenterPx(sq) {
+    const size = parseFloat(canvas.style.width) || canvas.clientWidth || 520;
+    const margin = Math.round(size * 0.058);
+    const cell = (size - margin * 2) / 8;
+    const p = sqToScreen(sq, margin, cell);
+    return { x: p.x + cell / 2, y: p.y + cell / 2, cell, size };
+  }
+
   function executeMove(m, fromRemote) {
     const san = toSAN(state, m);
     const prevState = state;
+    const movedPiece = m.promo ? prevState.side * m.promo : prevState.board[m.from];
     state = makeMove(state, m);
     history.push({ state: prevState, move: m, san });
     lastMove = m;
@@ -868,33 +1124,66 @@
     legalForSelected = [];
     hintMove = null;
 
-    if (m.capture) playSound('capture');
-    else playSound('move');
+    // 滑行动画 + 粒子特效
+    glideAnim = { piece: movedPiece, fromSq: m.from, toSq: m.to, start: performance.now(), dur: 175 };
+    const pt = sqCenterPx(m.to);
+    if (m.capture) {
+      playSound('capture');
+      if (vfx) {
+        vfx.emitBurst(pt.x, pt.y, ['#facc15', '#fb923c', '#ffffff'], 24, 1.1);
+        vfx.emitShockwave(pt.x, pt.y, '#f59e0b', pt.cell * 0.9);
+        vfx.shakeElement(canvas.parentElement, 4);
+      }
+    } else if (m.promo) {
+      playSound('hint');
+      if (vfx) {
+        vfx.emitBurst(pt.x, pt.y, ['#fde047', '#38bdf8', '#ffffff'], 28, 1.2);
+        vfx.emitShockwave(pt.x, pt.y, '#fde047', pt.cell);
+      }
+    } else {
+      playSound('move');
+    }
 
     const res = getGameResult(state);
     if (res.over) {
       if (res.winner === 0) {
-        showStamp('和棋');
+        showStamp('和棋', 'capture');
         showGameOver('平局和棋', res.text);
       } else {
-        const winText = res.winner === WHITE ? '白方获胜' : '黑方获胜';
-        showStamp('将杀！');
+        const mySideNow = mode === 'online' ? myOnlineSide : (mode === 'ai' ? playerSide : res.winner);
+        const iWon = (mode === 'online' && onlineRole === 'spectator') ? true : (res.winner === mySideNow);
+        const badge = (mode === 'pvp' || onlineRole === 'spectator') ? '将杀' : (iWon ? '狗运' : '菜逼');
+        const winText = (mode === 'pvp' || onlineRole === 'spectator')
+          ? (res.winner === WHITE ? '白方获胜' : '黑方获胜')
+          : `${badge}！（${res.winner === WHITE ? '白方' : '黑方'}将杀）`;
+        showStamp(badge, iWon ? 'win' : 'check');
         showGameOver(winText, res.text);
-        playSound(mode === 'ai' && res.winner !== playerSide ? 'lose' : 'win');
+        playSound(iWon ? 'win' : 'lose');
+        if (iWon && vfx) vfx.emitFireworks(pt.size, pt.size);
+        if (vfx) vfx.shakeElement(canvas.parentElement, 6);
       }
       setCoach(res.text);
     } else if (isInCheck(state, state.side)) {
-      showStamp('将军！');
+      showStamp('将军！', 'check');
       playSound('check');
+      const kSq = findKing(state, state.side);
+      if (kSq >= 0 && vfx) {
+        const kp = sqCenterPx(kSq);
+        vfx.emitShockwave(kp.x, kp.y, '#ef4444', kp.cell * 0.95);
+        vfx.emitBurst(kp.x, kp.y, ['#ef4444', '#facc15'], 16, 0.9);
+      }
       setCoach((state.side === WHITE ? '白方' : '黑方') + '被将军！');
     } else {
       setCoach((state.side === WHITE ? '白方' : '黑方') + '行棋');
     }
 
     render();
+    startVisualLoop();
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
       onlineClient.send('move', {
+        round: onlineRound,
+        ply: history.length,
         from: m.from,
         to: m.to,
         promo: m.promo || 0,
@@ -903,10 +1192,11 @@
 
     if (mode === 'ai' && !res.over && state.side !== playerSide) {
       clearTimeout(aiTimer);
+      setCoach('🤖 AI 正在思考…');
       aiTimer = setTimeout(() => {
         const aiMove = findBestMove(state, aiLevel);
         if (aiMove) executeMove(aiMove, false);
-      }, 280);
+      }, 260);
     }
   }
 
@@ -914,7 +1204,7 @@
     const res = getGameResult(state);
     if (res.over) return;
     if (mode === 'ai' && state.side !== playerSide) return;
-    if (mode === 'online' && (!onlineConnected || state.side !== myOnlineSide)) return;
+    if (mode === 'online' && (!onlineConnected || onlineRole === 'spectator' || state.side !== myOnlineSide)) return;
 
     const rect = canvas.getBoundingClientRect();
     const sq = screenToSq(ev.clientX - rect.left, ev.clientY - rect.top);
@@ -972,8 +1262,11 @@
     }
   }
 
-  // ===== 事件绑定 =====
-  canvas.addEventListener('click', handleCanvasClick);
+  // ===== 事件绑定（pointerdown 实现手机零延迟触控） =====
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    handleCanvasClick(ev);
+  });
   window.addEventListener('resize', resizeAndDraw);
 
   // 升变选择
@@ -1001,13 +1294,14 @@
     });
   });
 
-  // 主题切换
+  // 主题切换（跨六棋自动记忆互通）
   document.querySelectorAll('.theme-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.theme-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       theme = btn.dataset.theme;
-      document.body.setAttribute('data-theme', theme);
+      if (root.BoardHubTheme) root.BoardHubTheme.set(theme);
+      else document.body.setAttribute('data-theme', theme);
       resizeAndDraw();
     });
   });
@@ -1036,6 +1330,7 @@
   // 操作按钮
   $('btn-sound').addEventListener('click', () => {
     soundEnabled = !soundEnabled;
+    if (soundEngine) soundEngine.setEnabled(soundEnabled);
     $('btn-sound').textContent = soundEnabled ? '🔊 音效' : '🔇 静音';
   });
   $('btn-rules').addEventListener('click', () => $('rules-modal').classList.add('open'));
@@ -1043,8 +1338,23 @@
     btn.addEventListener('click', () => $(btn.dataset.close).classList.remove('open'));
   });
   $('btn-flip').addEventListener('click', () => { flipped = !flipped; render(); });
-  $('btn-new').addEventListener('click', () => resetGame(false));
-  $('btn-gameover-primary').addEventListener('click', () => resetGame(false));
+  $('btn-new').addEventListener('click', () => {
+    if (mode === 'online' && onlineClient && onlineConnected && onlineRole !== 'spectator') {
+      onlineClient.send('rematch_req', { fromSide: myOnlineSide, name: getMyOnlineName() });
+      setCoach('已邀请好友换先再来一局，等待对方回应…');
+      return;
+    }
+    resetGame(false);
+  });
+  $('btn-gameover-primary').addEventListener('click', () => {
+    if (mode === 'online' && onlineClient && onlineConnected && onlineRole !== 'spectator') {
+      onlineClient.send('rematch_req', { fromSide: myOnlineSide, name: getMyOnlineName() });
+      hideGameOver();
+      setCoach('已邀请好友换先再来一局，等待对方回应…');
+      return;
+    }
+    resetGame(false);
+  });
   $('btn-gameover-close').addEventListener('click', hideGameOver);
 
   $('btn-hint').addEventListener('click', () => {
@@ -1059,7 +1369,13 @@
   });
 
   $('btn-undo').addEventListener('click', () => {
-    if (mode === 'online') { setCoach('联机模式暂不支持直接悔棋。'); return; }
+    if (mode === 'online') {
+      if (onlineClient && onlineConnected && onlineRole !== 'spectator' && history.length) {
+        onlineClient.send('undo_req', { fromSide: myOnlineSide, name: getMyOnlineName() });
+        setCoach('已向好友发出悔棋请求，等待对方同意…');
+      }
+      return;
+    }
     if (!history.length) return;
     const steps = (mode === 'ai' && history.length >= 2 && state.side === playerSide) ? 2 : 1;
     let entry = null;
@@ -1075,21 +1391,113 @@
 
   $('btn-draw').addEventListener('click', () => {
     if (getGameResult(state).over) return;
-    showStamp('和棋');
+    if (mode === 'online') {
+      if (onlineClient && onlineConnected && onlineRole !== 'spectator') {
+        onlineClient.send('draw_req', { fromSide: myOnlineSide, name: getMyOnlineName() });
+        setCoach('已向好友提议和棋，等待对方回应…');
+      }
+      return;
+    }
+    showStamp('和棋', 'capture');
     showGameOver('协议和棋', '双方握手言和。');
     setCoach('本局协议和棋。');
   });
 
   $('btn-resign').addEventListener('click', () => {
     if (getGameResult(state).over) return;
+    if (mode === 'online') {
+      if (onlineRole === 'spectator' || !onlineClient || !onlineConnected) return;
+      onlineClient.send('resign', { loserSide: myOnlineSide, name: getMyOnlineName() });
+      showStamp('菜逼', 'check');
+      showGameOver('菜逼！（认输）', '你主动投子认输，再来一局找回场子！');
+      playSound('lose');
+      return;
+    }
     const loser = mode === 'ai' ? playerSide : state.side;
     const winnerText = loser === WHITE ? '黑方获胜' : '白方获胜';
-    showStamp('认输');
-    showGameOver(winnerText, (loser === WHITE ? '白方' : '黑方') + '主动认输。');
+    showStamp(mode === 'ai' ? '菜逼' : '认输', 'check');
+    showGameOver(mode === 'ai' ? '菜逼！（认输）' : winnerText, (loser === WHITE ? '白方' : '黑方') + '主动认输。');
     playSound('lose');
   });
 
-  // ===== 好友联机基础接入 =====
+  // ===== 好友联机完整接入（快捷喊话 / 协商悔棋提和换先 / 观战席 / 防漏步心跳自愈） =====
+  function initChessQuickChat() {
+    const grid = $('online-quick-chat');
+    if (!grid || !root.XiangqiOnline || !root.XiangqiOnline.QUICK_PHRASES) return;
+    grid.innerHTML = '';
+    root.XiangqiOnline.QUICK_PHRASES.forEach((phrase) => {
+      const b = document.createElement('button');
+      b.className = 'chat-chip';
+      b.textContent = phrase;
+      b.addEventListener('click', () => {
+        if (!onlineClient || !onlineConnected) return;
+        onlineClient.send('chat', { name: getMyOnlineName(), text: phrase });
+        playSound('select');
+        setCoach(`💬 你：「${phrase}」`);
+      });
+      grid.appendChild(b);
+    });
+  }
+  initChessQuickChat();
+
+  function showOnlineReq(type, fromSide, text) {
+    onlinePendingReq = { type, fromSide };
+    $('online-req-text').textContent = text;
+    $('online-req-bar').classList.remove('hidden');
+    playSound('hint');
+  }
+  function hideOnlineReq() {
+    onlinePendingReq = null;
+    $('online-req-bar').classList.add('hidden');
+  }
+
+  function respondOnlineReq(accept) {
+    const req = onlinePendingReq;
+    if (!req || !onlineClient || !onlineConnected) return;
+    hideOnlineReq();
+    onlineClient.send(req.type + '_resp', { accept, name: getMyOnlineName() });
+    if (!accept) { setCoach('已拒绝请求，继续对弈。'); return; }
+    if (req.type === 'undo') {
+      const back = (state.side === req.fromSide && history.length >= 2) ? 2 : 1;
+      for (let i = 0; i < back && history.length; i++) {
+        const entry = history.pop();
+        if (entry) state = entry.state;
+      }
+      lastMove = history.length ? history[history.length - 1].move : null;
+      selectedSq = -1; legalForSelected = [];
+      hideGameOver();
+      render();
+      if (onlineRole === 'host') sendChessSync();
+      setCoach('已同意悔棋，棋局已回退。');
+    } else if (req.type === 'draw') {
+      showStamp('和棋', 'capture');
+      showGameOver('协议和棋', '双方握手言和！');
+      setCoach('双方协议和棋。');
+    } else if (req.type === 'rematch') {
+      onlineHostSide = -onlineHostSide;
+      myOnlineSide = onlineRole === 'host' ? onlineHostSide : -onlineHostSide;
+      onlineRound++;
+      resetGame(false);
+      if (onlineRole === 'host') sendChessSync();
+      showStamp('换先开战', 'win');
+      setCoach('已换先开启新一局！');
+    }
+  }
+  $('btn-req-accept').addEventListener('click', () => respondOnlineReq(true));
+  $('btn-req-reject').addEventListener('click', () => respondOnlineReq(false));
+
+  function sendChessSync() {
+    if (!onlineClient || !onlineConnected) return;
+    onlineClient.send('sync', {
+      round: onlineRound,
+      hostSide: onlineHostSide,
+      hostName: onlineHostName,
+      guestId: onlineGuestId,
+      guestName: onlineGuestName,
+      moves: history.map((h) => ({ from: h.move.from, to: h.move.to, promo: h.move.promo || 0 })),
+    });
+  }
+
   document.querySelectorAll('#online-host-side .pill-opt').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#online-host-side .pill-opt').forEach((b) => b.classList.remove('active'));
@@ -1104,9 +1512,15 @@
       return;
     }
     onlineRoomCode = roomCode;
+    onlineRole = isHost ? 'host' : 'guest';
+    onlineHostName = isHost ? getMyOnlineName() : '房主';
+    onlineGuestName = isHost ? '好友' : getMyOnlineName();
+    onlineGuestId = '';
     myOnlineSide = isHost ? onlineHostSide : -onlineHostSide;
     onlinePeerConnected = false;
     onlineRound = 1;
+    onlineGuestTriedServers = new Set();
+    hideOnlineReq();
     clearInterval(onlineHbTimer);
     clearInterval(onlineHelloTimer);
     $('online-lobby').classList.add('hidden');
@@ -1116,14 +1530,6 @@
     $('online-status-pill').className = 'online-status-pill waiting';
 
     if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
-    const sendSync = () => {
-      if (!onlineClient || !onlineConnected) return;
-      onlineClient.send('sync', {
-        round: onlineRound,
-        hostSide: onlineHostSide,
-        moves: history.map((h) => ({ from: h.move.from, to: h.move.to, promo: h.move.promo || 0 })),
-      });
-    };
     const replayMoves = (moves) => {
       state = createInitialState();
       history = [];
@@ -1154,12 +1560,29 @@
           $('online-status-pill').textContent = onlinePeerConnected ? '🟢 好友已进房' : '🟡 等待好友加入';
           $('online-status-pill').className = 'online-status-pill ' + (onlinePeerConnected ? 'ready' : 'waiting');
         } else {
-          $('online-status-pill').textContent = onlinePeerConnected ? '🟢 好友已就绪' : '🟡 正在握手…';
+          $('online-status-pill').textContent = onlinePeerConnected ? (onlineRole === 'spectator' ? '👁️ 观战中' : '🟢 好友已就绪') : '🟡 正在握手…';
           $('online-status-pill').className = 'online-status-pill ' + (onlinePeerConnected ? 'ready' : 'waiting');
-          const sendHello = () => { if (onlineClient && onlineConnected && !onlinePeerConnected) onlineClient.send('hello', {}); };
+          const sendHello = () => {
+            if (onlineClient && onlineConnected && !onlinePeerConnected) {
+              onlineClient.send('hello', { name: getMyOnlineName() });
+            }
+          };
           sendHello();
+          let retries = 0;
           clearInterval(onlineHelloTimer);
-          onlineHelloTimer = setInterval(sendHello, 1800);
+          onlineHelloTimer = setInterval(() => {
+            if (!onlineClient || onlinePeerConnected) { clearInterval(onlineHelloTimer); return; }
+            retries++;
+            if (!hasExplicitSv && retries >= 2 && root.XiangqiOnline.RELAY_SERVERS) {
+              onlineGuestTriedServers.add(onlineClient.serverIndex);
+              let nextSv = -1;
+              for (let s = 0; s < root.XiangqiOnline.RELAY_SERVERS.length; s++) {
+                if (!onlineGuestTriedServers.has(s)) { nextSv = s; break; }
+              }
+              if (nextSv >= 0) { retries = 0; onlineClient.connectRoom(roomCode, 'guest', nextSv, false); return; }
+            }
+            sendHello();
+          }, 1800);
         }
         clearInterval(onlineHbTimer);
         onlineHbTimer = setInterval(() => {
@@ -1168,46 +1591,114 @@
       },
       onMessage: (msg) => {
         if (!msg) return;
-        if (msg.type === 'hello') {
-          const first = !onlinePeerConnected;
-          onlinePeerConnected = true;
-          clearInterval(onlineHelloTimer);
-          $('online-status-pill').textContent = '🟢 好友已进房';
-          $('online-status-pill').className = 'online-status-pill ready';
-          if (first) { showStamp('好友进房', 'win'); playSound('hint'); }
-          if (isHost) sendSync();
+        if (msg.type === 'hello' && isHost) {
+          const isNewGuest = !onlineGuestId;
+          if (!onlineGuestId || onlineGuestId === msg.senderId) {
+            onlineGuestId = msg.senderId;
+            onlineGuestName = msg.name || '好友';
+            onlinePeerConnected = true;
+            $('online-status-pill').textContent = '🟢 好友已进房';
+            $('online-status-pill').className = 'online-status-pill ready';
+            if (isNewGuest) {
+              showStamp('好友进房', 'win');
+              playSound('hint');
+              setCoach(`🎉 「${onlineGuestName}」已入座，开局对弈！`);
+            }
+          }
+          sendChessSync();
+          render();
         } else if (msg.type === 'sync' && Array.isArray(msg.moves)) {
           const first = !onlinePeerConnected;
           onlinePeerConnected = true;
           clearInterval(onlineHelloTimer);
-          $('online-status-pill').textContent = '🟢 联机对弈中';
-          $('online-status-pill').className = 'online-status-pill ready';
-          if (first) { showStamp('已入座', 'win'); playSound('hint'); }
-          if (!isHost && msg.hostSide) {
-            myOnlineSide = -msg.hostSide;
-            flipped = (myOnlineSide === BLACK);
+          if (msg.hostName) onlineHostName = msg.hostName;
+          if (msg.guestName) onlineGuestName = msg.guestName;
+          if (msg.guestId) onlineGuestId = msg.guestId;
+          if (msg.hostSide) onlineHostSide = msg.hostSide;
+          if (!isHost) {
+            if (onlineGuestId && onlineGuestId !== onlineClient.peerId) {
+              onlineRole = 'spectator';
+              $('online-status-pill').textContent = '👁️ 观战席';
+              $('online-status-pill').className = 'online-status-pill ready';
+              if (first) setCoach('👁️ 房间已有 2 位棋手，你已自动进入观战席。');
+            } else {
+              onlineRole = 'guest';
+              myOnlineSide = -onlineHostSide;
+              flipped = (myOnlineSide === BLACK);
+              $('online-status-pill').textContent = '🟢 联机对弈中';
+              $('online-status-pill').className = 'online-status-pill ready';
+              if (first) { showStamp('已入座', 'win'); playSound('hint'); }
+            }
           }
-          if ((msg.round || 1) > onlineRound || msg.moves.length > history.length) {
+          if ((msg.round || 1) > onlineRound || msg.moves.length !== history.length) {
             onlineRound = msg.round || 1;
+            hideGameOver();
             replayMoves(msg.moves);
+          } else {
+            render();
           }
         } else if (msg.type === 'sync_req') {
-          sendSync();
+          if (isHost || history.length > 0) sendChessSync();
         } else if (msg.type === 'hb') {
-          if (!onlinePeerConnected) { onlinePeerConnected = true; clearInterval(onlineHelloTimer); $('online-status-pill').textContent = '🟢 联机对弈中'; $('online-status-pill').className = 'online-status-pill ready'; }
+          if (!onlinePeerConnected) { onlinePeerConnected = true; clearInterval(onlineHelloTimer); }
           if ((msg.round || 1) > onlineRound || ((msg.round || 1) === onlineRound && (msg.ply || 0) > history.length)) onlineClient.send('sync_req', {});
-          else if ((msg.round || 1) < onlineRound || ((msg.round || 1) === onlineRound && (msg.ply || 0) < history.length)) sendSync();
+          else if ((msg.round || 1) < onlineRound || ((msg.round || 1) === onlineRound && (msg.ply || 0) < history.length)) sendChessSync();
         } else if (msg.type === 'move') {
+          if (msg.ply && msg.ply <= history.length && (msg.round || 1) === onlineRound) return;
           const legal = generateLegalMoves(state);
           const m = legal.find((x) => x.from === msg.from && x.to === msg.to && (x.promo || 0) === (msg.promo || 0));
           if (m) executeMove(m, true);
           else onlineClient.send('sync_req', {});
+        } else if (msg.type === 'undo_req' && onlineRole !== 'spectator') {
+          showOnlineReq('undo', msg.fromSide, `「${msg.name || '好友'}」请求悔棋，是否同意？`);
+        } else if (msg.type === 'draw_req' && onlineRole !== 'spectator') {
+          showOnlineReq('draw', msg.fromSide, `「${msg.name || '好友'}」提议和棋，是否同意？`);
+        } else if (msg.type === 'rematch_req' && onlineRole !== 'spectator') {
+          showOnlineReq('rematch', msg.fromSide, `「${msg.name || '好友'}」邀请换先再来一局！`);
+        } else if (msg.type === 'undo_resp') {
+          if (msg.accept) {
+            const back = (state.side === myOnlineSide && history.length >= 2) ? 2 : 1;
+            for (let i = 0; i < back && history.length; i++) {
+              const entry = history.pop();
+              if (entry) state = entry.state;
+            }
+            lastMove = history.length ? history[history.length - 1].move : null;
+            hideGameOver(); render();
+            setCoach('好友已同意悔棋！');
+          } else setCoach('好友拒绝了悔棋请求。');
+        } else if (msg.type === 'draw_resp') {
+          if (msg.accept) {
+            showStamp('和棋', 'capture');
+            showGameOver('协议和棋', '双方握手言和！');
+          } else setCoach('好友拒绝和棋，继续战斗！');
+        } else if (msg.type === 'rematch_resp') {
+          if (msg.accept) {
+            onlineHostSide = -onlineHostSide;
+            myOnlineSide = onlineRole === 'host' ? onlineHostSide : -onlineHostSide;
+            onlineRound++;
+            resetGame(false);
+            showStamp('换先开战', 'win');
+            setCoach('好友同意换先再来一局！');
+          } else setCoach('好友暂未接受重开邀请。');
+        } else if (msg.type === 'resign') {
+          const iWon = onlineRole !== 'spectator';
+          showStamp(iWon ? '狗运' : '终局', 'win');
+          showGameOver(iWon ? '狗运！（对手认输）' : '对手认输', `「${msg.name || '好友'}」投子认输！`);
+          playSound('win');
+          if (iWon && vfx) {
+            const sz = parseFloat(canvas.style.width) || 520;
+            vfx.emitFireworks(sz, sz);
+            startVisualLoop();
+          }
+        } else if (msg.type === 'chat' && msg.text) {
+          playSound('select');
+          setCoach(`💬 ${msg.name || '好友'}：「${msg.text}」`);
         } else if (msg.type === 'leave') {
           onlinePeerConnected = false;
           $('online-status-pill').textContent = '🔴 好友已退出';
           $('online-status-pill').className = 'online-status-pill warn';
           showStamp('对手退出', 'check');
-          setCoach('⚠️ 好友已退出房间。');
+          setCoach(`⚠️ ${msg.name || '好友'} 已退出房间。`);
         }
       },
     });
@@ -1230,7 +1721,7 @@
     clearInterval(onlineHbTimer);
     clearInterval(onlineHelloTimer);
     if (onlineClient) {
-      if (onlineConnected && onlineClient.send) onlineClient.send('leave');
+      if (onlineConnected && onlineClient.send) onlineClient.send('leave', { name: getMyOnlineName() });
       if (onlineClient.disconnect) onlineClient.disconnect();
     }
     onlineClient = null;

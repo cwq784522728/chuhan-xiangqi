@@ -1,5 +1,5 @@
 /**
- * 弈境棋院 · 五子棋 / 围棋 / 国际象棋 自动化测试套件
+ * 弈境棋院 · 五子棋 / 围棋 / 国际象棋 / 暗棋 / 飞行棋 / VFX 自动化测试套件
  * 运行方式：node tests/run_extra_games_test.js
  */
 'use strict';
@@ -8,6 +8,9 @@ const assert = require('assert');
 const { GomokuEngine, GomokuAI } = require('../src/gomoku.js');
 const { GoEngine, GoAI } = require('../src/go.js');
 const ChessEngine = require('../src/chess.js');
+const DarkChessEngine = require('../src/darkchess.js');
+const LudoEngine = require('../src/ludo.js');
+const { BoardVFX, BoardHubTheme } = require('../src/vfx.js');
 
 let passed = 0;
 let failed = 0;
@@ -29,53 +32,47 @@ console.log('=== 1. 五子棋 (GomokuEngine / GomokuAI) ===');
 test('五子棋初始空盘 15×15 与横向五连判胜', () => {
   const b = GomokuEngine.createBoard ? GomokuEngine.createBoard() : new Int8Array(15 * 15);
   for (let c = 3; c < 8; c++) b[7 * 15 + c] = 1;
-  const win = GomokuEngine.checkWin(b, 7, 5, 1);
-  assert.ok(win, '横向连续 5 颗黑子应判胜');
+  assert.ok(GomokuEngine.checkWin(b, 7, 5, 1));
 });
 
 test('五子棋斜向五连判胜', () => {
   const b = GomokuEngine.createBoard ? GomokuEngine.createBoard() : new Int8Array(15 * 15);
   for (let i = 0; i < 5; i++) b[(2 + i) * 15 + (2 + i)] = -1;
-  const win = GomokuEngine.checkWin(b, 4, 4, -1);
-  assert.ok(win, '斜向连续 5 颗白子应判胜');
+  assert.ok(GomokuEngine.checkWin(b, 4, 4, -1));
 });
 
 test('五子棋 AI 能挡住对手四连或直接成五', () => {
   const b = GomokuEngine.createBoard ? GomokuEngine.createBoard() : new Int8Array(15 * 15);
-  for (let c = 4; c < 8; c++) b[7 * 15 + c] = 1; // 黑棋四连：4,5,6,7
+  for (let c = 4; c < 8; c++) b[7 * 15 + c] = 1;
   const mv = GomokuAI.findBestMove(b, -1, 2, false);
-  assert.ok(mv && mv.r === 7 && (mv.c === 3 || mv.c === 8), `AI 应防守 (7,3) 或 (7,8)，实际: (${mv && mv.r},${mv && mv.c})`);
+  assert.ok(mv && mv.r === 7 && (mv.c === 3 || mv.c === 8));
 });
 
 console.log('\n=== 2. 围棋 (GoEngine / GoAI) ===');
 
 test('围棋 9×9 初始状态与提子规则', () => {
   let s = GoEngine.createState(9);
-  // 白子放在 (0,0)，黑子在 (0,1) 和 (1,0) 围死提子
-  s = GoEngine.tryPlay(s, 0, 1).nextState; // 黑
-  s = GoEngine.tryPlay(s, 0, 0).nextState; // 白
-  const res = GoEngine.tryPlay(s, 1, 0); // 黑提掉白子
-  assert.strictEqual(res.ok, true, '合法提子应成功');
-  assert.strictEqual(res.nextState.board[0], 0, '(0,0) 白子应被提掉');
-  assert.strictEqual(res.nextState.capturesBlack, 1, '黑方应提掉 1 子');
+  s = GoEngine.tryPlay(s, 0, 1).nextState;
+  s = GoEngine.tryPlay(s, 0, 0).nextState;
+  const res = GoEngine.tryPlay(s, 1, 0);
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.nextState.board[0], 0);
+  assert.strictEqual(res.nextState.capturesBlack, 1);
 });
 
 test('围棋禁止自杀（无气且未提子）', () => {
   let s = GoEngine.createState(9);
-  s = GoEngine.tryPlay(s, 0, 1).nextState; // 黑
+  s = GoEngine.tryPlay(s, 0, 1).nextState;
   s.turn = 1;
-  s = GoEngine.tryPlay(s, 1, 0).nextState; // 黑
-  // 轮到白方下 (0,0) 应为自杀
-  const suicide = GoEngine.tryPlay(s, 0, 0);
-  assert.strictEqual(suicide.ok, false, '白方在 (0,0) 无气且未提子应被禁止');
+  s = GoEngine.tryPlay(s, 1, 0).nextState;
+  assert.strictEqual(GoEngine.tryPlay(s, 0, 0).ok, false);
 });
 
 test('围棋中国数子法与 AI 合法落子', () => {
   const s = GoEngine.createState(9);
-  const sc = GoEngine.scoreChinese(s.board, 9, s.komi);
-  assert.ok(typeof sc.diff === 'number', '数子法应返回数值分差');
+  assert.strictEqual(typeof GoEngine.scoreChinese(s.board, 9, s.komi).diff, 'number');
   const mv = GoAI.findBestMove(s, 2, { fast: true });
-  assert.ok(mv && (mv.pass || (mv.r >= 0 && mv.r < 9 && mv.c >= 0 && mv.c < 9)), 'AI 应返回合法着法或停一手');
+  assert.ok(mv && (mv.pass || (mv.r >= 0 && mv.r < 9 && mv.c >= 0 && mv.c < 9)));
 });
 
 console.log('\n=== 3. 国际象棋 (ChessEngine) ===');
@@ -100,6 +97,60 @@ test('国际象棋傻瓜将杀 (Fool\'s Mate) 判黑胜', () => {
   assert.strictEqual(res.over, true);
   assert.strictEqual(res.reason, 'checkmate');
   assert.strictEqual(res.winner, ChessEngine.BLACK);
+});
+
+console.log('\n=== 4. 暗棋翻翻棋 (DarkChessEngine) ===');
+
+test('暗棋 32 格初始化、首翻定色、兵吃帅与帅不吃兵', () => {
+  const s0 = DarkChessEngine.createInitialState();
+  assert.strictEqual(s0.board.length, 32);
+  assert.strictEqual(DarkChessEngine.countPieces(s0, DarkChessEngine.RED), 16);
+  const r1 = DarkChessEngine.applyAction(s0, { type: 'flip', from: 0, to: 0 });
+  assert.strictEqual(r1.state.playerColors[0], r1.state.board[0].side);
+  assert.strictEqual(DarkChessEngine.canCapture({ side: 1, rank: 1, revealed: true }, { side: -1, rank: 7, revealed: true }), true);
+  assert.strictEqual(DarkChessEngine.canCapture({ side: 1, rank: 7, revealed: true }, { side: -1, rank: 1, revealed: true }), false);
+});
+
+test('暗棋单炮困死角落自动判负', () => {
+  const s = { board: Array(32).fill(null), turn: 1, playerColors: [-1, 1], cannonCanEatDark: false, noCapturePlies: 0 };
+  s.board[6] = { side: -1, rank: 6, name: '士', revealed: true };
+  s.board[7] = { side: 1, rank: 2, name: '炮', revealed: true };
+  s.board[15] = { side: -1, rank: 7, name: '将', revealed: true };
+  const res = DarkChessEngine.getGameResult(s);
+  assert.strictEqual(res.over, true);
+  assert.strictEqual(res.winner, 0);
+});
+
+console.log('\n=== 5. 中国经典飞行棋 (LudoEngine) ===');
+
+test('飞行棋 5/6 起飞、同色跳+4、超级飞跃+12 击落交叉点敌机与终点弹回', () => {
+  const s = LudoEngine.createState(4, { takeoff56: true });
+  assert.strictEqual(LudoEngine.applyMove(s, 3, 0, 5).nextPos, 0);
+  s.turnIdx = 0;
+  const rJump = LudoEngine.applyMove(s, 3, 0, 2);
+  assert.strictEqual(rJump.jumped, true);
+  assert.strictEqual(rJump.nextPos, 6);
+
+  s.planes[3][0] = 15;
+  s.planes[1][0] = 53;
+  const rFly = LudoEngine.applyMove(s, 3, 0, 3);
+  assert.strictEqual(rFly.shortcut, true);
+  assert.strictEqual(rFly.nextPos, 34);
+  assert.strictEqual(s.planes[1][0], -1);
+
+  s.planes[3][0] = 54;
+  assert.strictEqual(LudoEngine.applyMove(s, 3, 0, 4).nextPos, 54);
+  assert.strictEqual(LudoEngine.applyMove(s, 3, 0, 2).nextPos, 56);
+});
+
+console.log('\n=== 6. 公共特效与主题模块 (BoardVFX / BoardHubTheme) ===');
+
+test('BoardVFX 粒子与冲击波发射正常，BoardHubTheme 兜底正常', () => {
+  const fx = new BoardVFX();
+  fx.emitBurst(100, 100, '#facc15', 10);
+  fx.emitShockwave(100, 100, '#ef4444', 40);
+  assert.strictEqual(fx.hasActive(), true);
+  assert.strictEqual(BoardHubTheme.get('night'), 'night');
 });
 
 console.log('\n========================================');

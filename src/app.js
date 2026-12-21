@@ -123,7 +123,7 @@
 
       // 读取持久化偏好
       const prefs = this._loadJSON(STORAGE_KEYS.PREFS, {});
-      this.theme = prefs.theme || 'wood';
+      this.theme = (root.BoardHubTheme ? root.BoardHubTheme.get(prefs.theme || 'wood') : (prefs.theme || 'wood'));
       this.soundEnabled = prefs.soundEnabled !== false;
       this.showHints = prefs.showHints !== false;
       this.showEval = prefs.showEval !== false;
@@ -600,6 +600,7 @@
 
     setTheme(themeKey, skipSave) {
       this.theme = themeKey;
+      if (root.BoardHubTheme) root.BoardHubTheme.set(themeKey);
       document.body.setAttribute('data-theme', themeKey);
       document.querySelectorAll('.theme-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.theme === themeKey);

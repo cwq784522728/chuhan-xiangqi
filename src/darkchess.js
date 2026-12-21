@@ -294,7 +294,9 @@
   let state = createInitialState();
   let history = []; // [{ state, text }]
   let mode = 'ai';
-  let theme = 'wood';
+  let theme = root.BoardHubTheme ? root.BoardHubTheme.get('wood') : 'wood';
+  document.body.setAttribute('data-theme', theme);
+  document.querySelectorAll('.theme-btn').forEach((b) => b.classList.toggle('active', b.dataset.theme === theme));
   let aiLevel = 2;
   let cannonCanEatDark = false;
   let selectedIdx = -1;
@@ -303,6 +305,10 @@
   let hintAction = null;
   let soundEnabled = true;
   let aiTimer = null;
+  let flipAnim = null; // { idx, piece, start, dur }
+  let moveAnim = null; // { from, to, piece, isCannonArc, start, dur }
+  let vfxRaf = null;
+  const vfx = root.BoardVFX ? new root.BoardVFX() : null;
 
   const soundEngine = root.XiangqiSound ? new root.XiangqiSound() : null;
   let onlineClient = null;
@@ -310,11 +316,20 @@
   let onlineConnected = false;
   let onlinePeerConnected = false;
   let onlineIsHost = true;
+  let onlineRole = ''; // 'host' | 'guest' | 'spectator'
+  let onlineHostName = '房主';
+  let onlineGuestName = '好友';
+  let onlineGuestId = '';
   let onlineRound = 1;
   let onlineHbTimer = null;
   let onlineHelloTimer = null;
   let onlineGuestTriedServers = new Set();
   let myOnlineTurn = 0;
+
+  function getMyNickname() {
+    const v = ($('online-nickname') && $('online-nickname').value || '').trim();
+    return v || (onlineIsHost ? '房主' : '好友');
+  }
 
   function playSound(type) {
     if (!soundEnabled || !soundEngine) return;
@@ -360,8 +375,14 @@
     } else if (mode === 'online') {
       const meTag = myTurnIdx === 0 ? '先手' : '后手';
       const oppTag = oppTurnIdx === 0 ? '先手' : '后手';
-      $('name-bottom').textContent = cBottom ? `我（${meTag}·执${labelColor(cBottom)}）` : `我（${meTag}）`;
-      $('name-top').textContent = (onlinePeerConnected ? '好友' : '等待好友…') + (cTop ? `（${oppTag}·执${labelColor(cTop)}）` : `（${oppTag}）`);
+      if (onlineRole === 'spectator') {
+        $('name-bottom').textContent = `${onlineHostName}（先手${cBottom ? '·执' + labelColor(cBottom) : ''}）`;
+        $('name-top').textContent = `${onlineGuestName}（后手${cTop ? '·执' + labelColor(cTop) : ''}）`;
+      } else {
+        const oppName = onlineIsHost ? (onlinePeerConnected ? onlineGuestName : '等待好友…') : onlineHostName;
+        $('name-bottom').textContent = cBottom ? `${getMyNickname()}（我·${meTag}·执${labelColor(cBottom)}）` : `${getMyNickname()}（我·${meTag}）`;
+        $('name-top').textContent = `${oppName}（${oppTag}${cTop ? '·执' + labelColor(cTop) : ''}）`;
+      }
     } else {
       $('name-bottom').textContent = cBottom ? `玩家一（执${labelColor(cBottom)}）` : '玩家一（先手）';
       $('name-top').textContent = cTop ? `玩家二（执${labelColor(cTop)}）` : '玩家二（后手）';
@@ -412,12 +433,101 @@
     return { cell, ox, oy };
   }
 
+  function startVisualLoop() {
+    if (vfxRaf) return;
+    const step = () => {
+      vfxRaf = null;
+      const now = performance.now();
+      if (flipAnim && now - flipAnim.start >= flipAnim.dur) flipAnim = null;
+      if (moveAnim && now - moveAnim.start >= moveAnim.dur) moveAnim = null;
+      resizeAndDraw();
+      if (flipAnim || moveAnim || (vfx && vfx.hasActive())) {
+        vfxRaf = requestAnimationFrame(step);
+      }
+    };
+    vfxRaf = requestAnimationFrame(step);
+  }
+
+  function drawPieceDisc(p, cx, cy, radius, t, showBack, scaleX, lifted) {
+    ctx.save();
+    ctx.translate(cx, cy + (lifted ? -4 : 0));
+    if (scaleX !== undefined && scaleX !== 1) ctx.scale(Math.max(0.04, scaleX), 1);
+
+    // 柔和实木阴影
+    ctx.save();
+    ctx.shadowColor = lifted ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.32)';
+    ctx.shadowBlur = lifted ? 10 : 5;
+    ctx.shadowOffsetY = lifted ? 6 : 2.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    if (showBack) {
+      const g = ctx.createRadialGradient(-radius * 0.3, -radius * 0.3, radius * 0.1, 0, 0, radius);
+      g.addColorStop(0, '#a64733');
+      g.addColorStop(0.7, t.back);
+      g.addColorStop(1, '#3d150e');
+      ctx.fillStyle = g;
+    } else {
+      const g = ctx.createRadialGradient(-radius * 0.3, -radius * 0.32, radius * 0.08, 0, 0, radius);
+      g.addColorStop(0, '#fff9ec');
+      g.addColorStop(0.68, '#f3dfb8');
+      g.addColorStop(1, '#cfa974');
+      ctx.fillStyle = g;
+    }
+    ctx.fill();
+    ctx.restore();
+
+    if (showBack) {
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = t.backEdge;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.74, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 224, 160, 0.45)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 228, 172, 0.55)';
+      ctx.font = `700 ${Math.round(radius * 0.76)}px "KaiTi", "STKaiti", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('弈', 0, 1);
+    } else {
+      const col = p.side === RED ? '#b42318' : '#1d1c1a';
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#916c3e';
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.82, 0, Math.PI * 2);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = col;
+      ctx.font = `700 ${Math.round(radius * 1.04)}px "KaiTi", "STKaiti", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.name, 0, 1.5);
+    }
+    ctx.restore();
+  }
+
   function drawBoard(w, h) {
     const t = THEMES[theme] || THEMES.wood;
     const { cell, ox, oy } = getMetrics(w, h);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = t.bg;
     ctx.fillRect(0, 0, w, h);
+
+    // 外框纹理
+    ctx.strokeStyle = t.line;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(ox - 4, oy - 4, cell * COLS + 8, cell * ROWS + 8);
 
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
@@ -430,20 +540,20 @@
     }
 
     if (lastAction) {
-      ctx.fillStyle = 'rgba(247, 219, 89, 0.35)';
+      ctx.fillStyle = 'rgba(247, 219, 89, 0.36)';
       for (const idx of [lastAction.from, lastAction.to]) {
         ctx.fillRect(ox + idxToC(idx) * cell, oy + idxToR(idx) * cell, cell, cell);
       }
     }
 
     if (selectedIdx >= 0) {
-      ctx.strokeStyle = '#2d8a4e';
+      ctx.strokeStyle = '#34d399';
       ctx.lineWidth = 3;
       ctx.strokeRect(ox + idxToC(selectedIdx) * cell + 2, oy + idxToR(selectedIdx) * cell + 2, cell - 4, cell - 4);
     }
 
     if (hintAction) {
-      ctx.strokeStyle = 'rgba(218,165,32,0.95)';
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
       ctx.lineWidth = 3.5;
       ctx.strokeRect(ox + idxToC(hintAction.from) * cell + 3, oy + idxToR(hintAction.from) * cell + 3, cell - 6, cell - 6);
       if (hintAction.to !== hintAction.from) {
@@ -451,38 +561,38 @@
       }
     }
 
-    const radius = cell * 0.4;
+    const radius = cell * 0.41;
+    const now = performance.now();
     for (let i = 0; i < SIZE; i++) {
       const p = state.board[i];
       if (!p) continue;
+      if (moveAnim && i === moveAnim.to) continue;
       const cx = ox + (idxToC(i) + 0.5) * cell;
       const cy = oy + (idxToR(i) + 0.5) * cell;
 
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      if (!p.revealed) {
-        ctx.fillStyle = t.back;
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = t.backEdge;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius * 0.72, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = '#f8e9cb';
-        ctx.fill();
-        ctx.lineWidth = 2.4;
-        ctx.strokeStyle = p.side === RED ? '#a82b1e' : '#25211e';
-        ctx.stroke();
-        ctx.fillStyle = p.side === RED ? '#b22a1c' : '#1f1d1a';
-        ctx.font = `700 ${Math.round(cell * 0.42)}px "KaiTi", "STKaiti", serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(p.name, cx, cy + 1);
+      if (flipAnim && i === flipAnim.idx) {
+        const prog = Math.min(1, (now - flipAnim.start) / flipAnim.dur);
+        const angle = prog * Math.PI;
+        const scaleX = Math.abs(Math.cos(angle));
+        const showBack = prog < 0.5;
+        const lift = Math.sin(prog * Math.PI) * 10;
+        drawPieceDisc(p, cx, cy - lift, radius, t, showBack, scaleX, true);
+        continue;
       }
+
+      drawPieceDisc(p, cx, cy, radius, t, !p.revealed, 1, i === selectedIdx);
+    }
+
+    // 滑行/炮飞动画中的棋子置顶绘制
+    if (moveAnim) {
+      const prog = Math.min(1, (now - moveAnim.start) / moveAnim.dur);
+      const ease = 1 - Math.pow(1 - prog, 3);
+      const x0 = ox + (idxToC(moveAnim.from) + 0.5) * cell;
+      const y0 = oy + (idxToR(moveAnim.from) + 0.5) * cell;
+      const x1 = ox + (idxToC(moveAnim.to) + 0.5) * cell;
+      const y1 = oy + (idxToR(moveAnim.to) + 0.5) * cell;
+      const arc = (moveAnim.isCannonArc ? cell * 0.85 : cell * 0.16) * Math.sin(prog * Math.PI);
+      drawPieceDisc(moveAnim.piece, x0 + (x1 - x0) * ease, y0 + (y1 - y0) * ease - arc, radius, t, false, 1, true);
     }
 
     for (const m of legalMoves) {
@@ -490,16 +600,18 @@
       const cy = oy + (idxToR(m.to) + 0.5) * cell;
       ctx.beginPath();
       if (m.type === 'capture') {
-        ctx.strokeStyle = 'rgba(210, 48, 36, 0.9)';
-        ctx.lineWidth = 3;
-        ctx.arc(cx, cy, radius * 1.05, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(235, 56, 42, 0.92)';
+        ctx.lineWidth = 3.2;
+        ctx.arc(cx, cy, radius * 1.07, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(45, 138, 78, 0.7)';
-        ctx.arc(cx, cy, cell * 0.13, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.78)';
+        ctx.arc(cx, cy, cell * 0.14, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+
+    if (vfx) vfx.updateAndDraw(ctx);
   }
 
   function render() {
@@ -508,15 +620,29 @@
     resizeAndDraw();
   }
 
+  function cellCenterPx(idx) {
+    const w = parseFloat(canvas.style.width) || canvas.clientWidth || 560;
+    const h = parseFloat(canvas.style.height) || canvas.clientHeight || 308;
+    const { cell, ox, oy } = getMetrics(w, h);
+    return { x: ox + (idxToC(idx) + 0.5) * cell, y: oy + (idxToR(idx) + 0.5) * cell, cell, w, h };
+  }
+
   function showEndResult(res) {
-    const iWon = (mode === 'online' ? res.winner === myOnlineTurn : res.winner === 0);
+    const isSpec = mode === 'online' && onlineRole === 'spectator';
+    const iWon = isSpec ? true : (mode === 'online' ? res.winner === myOnlineTurn : res.winner === 0);
     const isDraw = res.winner === -1;
-    const title = isDraw ? '平局和棋' : (iWon ? '狗运！' : '菜逼！');
-    showStamp(isDraw ? '和棋' : (iWon ? '狗运' : '菜逼'), isDraw ? 'capture' : (iWon ? 'win' : 'check'));
+    const title = isDraw ? '平局和棋' : (isSpec ? '对局结束' : (iWon ? '狗运！' : '菜逼！'));
+    showStamp(isDraw ? '和棋' : (isSpec ? '终局' : (iWon ? '狗运' : '菜逼')), isDraw ? 'capture' : (iWon ? 'win' : 'check'));
     $('gameover-title').textContent = title;
     $('gameover-desc').textContent = res.text;
     $('gameover-card').classList.add('visible');
     playSound(isDraw ? 'hint' : (iWon ? 'win' : 'lose'));
+    if (!isDraw && iWon && vfx) {
+      const w = parseFloat(canvas.style.width) || 560;
+      const h = parseFloat(canvas.style.height) || 308;
+      vfx.emitFireworks(w, h);
+      startVisualLoop();
+    }
     setCoach(res.text);
   }
 
@@ -524,6 +650,7 @@
     const prev = state;
     if (!action || !prev.board[action.from]) return false;
     const text = formatAction(prev, action);
+    const movingPiece = prev.board[action.from];
     const { state: next, captured } = applyAction(prev, action);
     state = next;
     history.push({ state: prev, text });
@@ -532,22 +659,38 @@
     legalMoves = [];
     hintAction = null;
 
-    if (action.type === 'capture') playSound('capture');
-    else if (action.type === 'flip') playSound('select');
-    else playSound('move');
+    const pt = cellCenterPx(action.to);
+    if (action.type === 'flip') {
+      playSound('select');
+      flipAnim = { idx: action.from, piece: state.board[action.from], start: performance.now(), dur: 250 };
+      if (vfx) vfx.emitBurst(pt.x, pt.y, ['#fde047', '#fff8d6'], 12, 0.75);
+    } else if (action.type === 'capture') {
+      playSound('capture');
+      const dist = Math.abs(idxToR(action.to) - idxToR(action.from)) + Math.abs(idxToC(action.to) - idxToC(action.from));
+      moveAnim = { from: action.from, to: action.to, piece: movingPiece, isCannonArc: dist > 1, start: performance.now(), dur: dist > 1 ? 260 : 175 };
+      if (vfx) {
+        vfx.emitBurst(pt.x, pt.y, ['#ef4444', '#facc15', '#ffffff'], 24, 1.1);
+        vfx.emitShockwave(pt.x, pt.y, '#f59e0b', pt.cell * 0.85);
+        vfx.shakeElement(canvas.parentElement, 5);
+      }
+    } else {
+      playSound('move');
+      moveAnim = { from: action.from, to: action.to, piece: movingPiece, isCannonArc: false, start: performance.now(), dur: 165 };
+    }
 
     const res = getGameResult(state);
     if (res.over) {
       showEndResult(res);
     } else if (captured) {
-      const turnText = mode === 'online' ? (state.turn === myOnlineTurn ? '轮到你操作！' : '等待好友操作…') : `轮到${state.turn === 0 ? '先手方' : '后手方'}。`;
+      const turnText = mode === 'online' ? (onlineRole === 'spectator' ? '观战中…' : (state.turn === myOnlineTurn ? '轮到你操作！' : '等待好友操作…')) : `轮到${state.turn === 0 ? '先手方' : '后手方'}。`;
       setCoach(`吃掉了 ${captured.name}！${turnText}`);
     } else {
-      const turnText = mode === 'online' ? (state.turn === myOnlineTurn ? '轮到你操作！' : '等待好友操作…') : `轮到${state.turn === 0 ? '先手方' : '后手方'}操作。`;
+      const turnText = mode === 'online' ? (onlineRole === 'spectator' ? '观战中…' : (state.turn === myOnlineTurn ? '轮到你操作！' : '等待好友操作…')) : `轮到${state.turn === 0 ? '先手方' : '后手方'}操作。`;
       setCoach(turnText);
     }
 
     render();
+    startVisualLoop();
 
     if (mode === 'online' && !fromRemote && onlineClient && onlineConnected) {
       onlineClient.send('action', {
@@ -572,7 +715,7 @@
   function handleCanvasClick(ev) {
     if (getGameResult(state).over) return;
     if (mode === 'ai' && state.turn === 1) return;
-    if (mode === 'online' && (!onlineConnected || state.turn !== myOnlineTurn)) return;
+    if (mode === 'online' && (!onlineConnected || onlineRole === 'spectator' || state.turn !== myOnlineTurn)) return;
 
     const rect = canvas.getBoundingClientRect();
     const { cell, ox, oy } = getMetrics(rect.width, rect.height);
@@ -630,7 +773,10 @@
     }
   }
 
-  canvas.addEventListener('click', handleCanvasClick);
+  canvas.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== undefined && ev.button !== 0) return;
+    handleCanvasClick(ev);
+  });
   window.addEventListener('resize', resizeAndDraw);
 
   document.querySelectorAll('.mode-tab').forEach((btn) => {
@@ -650,7 +796,8 @@
       document.querySelectorAll('.theme-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       theme = btn.dataset.theme;
-      document.body.setAttribute('data-theme', theme);
+      if (root.BoardHubTheme) root.BoardHubTheme.set(theme);
+      else document.body.setAttribute('data-theme', theme);
       resizeAndDraw();
     });
   });
@@ -729,11 +876,11 @@
     grid.innerHTML = '';
     root.XiangqiOnline.QUICK_PHRASES.forEach((phrase) => {
       const b = document.createElement('button');
-      b.className = 'quick-chat-btn';
+      b.className = 'chat-chip';
       b.textContent = phrase;
       b.addEventListener('click', () => {
         if (!onlineClient || !onlineConnected) return;
-        onlineClient.send('chat', { text: phrase });
+        onlineClient.send('chat', { name: getMyNickname(), text: phrase });
         playSound('select');
         setCoach(`💬 你：「${phrase}」`);
       });
@@ -754,6 +901,9 @@
     onlineClient.send('sync', {
       round: onlineRound,
       ply: history.length,
+      hostName: onlineHostName,
+      guestId: onlineGuestId,
+      guestName: onlineGuestName,
       state,
       logs: history.map((h) => h.text),
       lastAction,
@@ -762,6 +912,17 @@
 
   function applyFullSync(msg) {
     if (!msg || !msg.state) return;
+    if (msg.hostName) onlineHostName = msg.hostName;
+    if (msg.guestName) onlineGuestName = msg.guestName;
+    if (msg.guestId) onlineGuestId = msg.guestId;
+    if (!onlineIsHost && onlineClient) {
+      if (onlineGuestId && onlineGuestId !== onlineClient.peerId) {
+        onlineRole = 'spectator';
+        setStatusPill('👁️ 观战席', 'ready');
+      } else {
+        onlineRole = 'guest';
+      }
+    }
     const incomingRound = msg.round || 1;
     const incomingPly = msg.ply || 0;
     if (incomingRound < onlineRound) return;
@@ -777,15 +938,20 @@
     $('gameover-card').classList.remove('visible');
     const res = getGameResult(state);
     if (res.over) showEndResult(res);
+    else if (onlineRole === 'spectator') setCoach('👁️ 房间已有 2 位棋手，你已自动进入观战席。');
     else setCoach(state.turn === myOnlineTurn ? '轮到你操作！点击翻子或走子。' : '等待好友操作…');
     render();
   }
 
-  // 好友联机完整接入（建房 / 加入 / 防漏步心跳自愈 / 多节点容错 / 复制链接 / URL 自动进房）
+  // 好友联机完整接入（建房 / 加入 / 观战席 / 昵称同步 / 防漏步心跳自愈 / 多节点容错）
   function joinOnlineRoom(code, isHost, sv, hasExplicitSv) {
     if (!root.XiangqiOnline || !root.XiangqiOnline.XiangqiOnlineClient) { setCoach('联机模块未加载。'); return; }
     onlineRoomCode = code;
     onlineIsHost = isHost;
+    onlineRole = isHost ? 'host' : 'guest';
+    onlineHostName = isHost ? getMyNickname() : '房主';
+    onlineGuestName = isHost ? '好友' : getMyNickname();
+    onlineGuestId = '';
     myOnlineTurn = isHost ? 0 : 1;
     onlinePeerConnected = false;
     onlineRound = 1;
@@ -815,7 +981,7 @@
           setStatusPill(onlinePeerConnected ? '🟢 好友已就绪' : '🟡 正在握手…', onlinePeerConnected ? 'ready' : 'waiting');
           const sendHello = () => {
             if (onlineClient && onlineConnected && !onlinePeerConnected) {
-              onlineClient.send('hello', { round: onlineRound, ply: history.length });
+              onlineClient.send('hello', { round: onlineRound, ply: history.length, name: getMyNickname() });
             }
           };
           sendHello();
@@ -853,25 +1019,28 @@
       },
       onMessage: (msg) => {
         if (!msg) return;
-        if (msg.type === 'hello') {
-          const firstJoin = !onlinePeerConnected;
-          onlinePeerConnected = true;
-          clearInterval(onlineHelloTimer);
-          setStatusPill('🟢 好友已进房', 'ready');
-          if (firstJoin) {
-            showStamp('好友进房', 'win');
-            playSound('hint');
-            setCoach('🎉 好友已进房！棋盘已同步，' + (state.turn === myOnlineTurn ? '轮到你操作！' : '等待对方操作…'));
+        if (msg.type === 'hello' && isHost) {
+          const isNewGuest = !onlineGuestId;
+          if (!onlineGuestId || onlineGuestId === msg.senderId) {
+            onlineGuestId = msg.senderId;
+            onlineGuestName = msg.name || '好友';
+            onlinePeerConnected = true;
+            setStatusPill('🟢 好友已进房', 'ready');
+            if (isNewGuest) {
+              showStamp('好友进房', 'win');
+              playSound('hint');
+              setCoach(`🎉 「${onlineGuestName}」已进房！棋盘已同步，` + (state.turn === myOnlineTurn ? '轮到你操作！' : '等待对方操作…'));
+            }
           }
-          if (isHost) sendFullSync();
+          sendFullSync();
           render();
         } else if (msg.type === 'sync') {
           const firstSync = !onlinePeerConnected;
           onlinePeerConnected = true;
           clearInterval(onlineHelloTimer);
-          setStatusPill('🟢 好友已就绪', 'ready');
+          setStatusPill(onlineRole === 'spectator' ? '👁️ 观战席' : '🟢 好友已就绪', 'ready');
           if (firstSync) {
-            showStamp('已入座', 'win');
+            showStamp(onlineRole === 'spectator' ? '观战中' : '已入座', 'win');
             playSound('hint');
           }
           applyFullSync(msg);
@@ -916,13 +1085,14 @@
           setCoach('🎉 对手已认输！');
         } else if (msg.type === 'chat' && msg.text) {
           playSound('select');
-          setCoach(`💬 好友：「${msg.text}」`);
+          setCoach(`💬 ${msg.name || '好友'}：「${msg.text}」`);
         } else if (msg.type === 'leave') {
+          if (onlineGuestId && msg.senderId && msg.senderId !== onlineGuestId && isHost) return;
           onlinePeerConnected = false;
           setStatusPill('🔴 好友已退出', 'warn');
           showStamp('对手退出', 'check');
           playSound('lose');
-          setCoach('⚠️ 好友已退出房间。');
+          setCoach(`⚠️ ${msg.name || '好友'} 已退出房间。`);
           render();
         }
       },
@@ -984,7 +1154,7 @@
     clearInterval(onlineHbTimer);
     clearInterval(onlineHelloTimer);
     if (onlineClient) {
-      if (onlineConnected && onlineClient.send) onlineClient.send('leave');
+      if (onlineConnected && onlineClient.send) onlineClient.send('leave', { name: getMyNickname() });
       if (onlineClient.disconnect) onlineClient.disconnect();
     }
     onlineClient = null;

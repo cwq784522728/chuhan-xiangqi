@@ -3,63 +3,204 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>弈境棋院 · 飞行棋</title>
-  <link rel="stylesheet" href="style.css" />
+  <title>弈境棋院 · 经典飞行棋</title>
+  <link rel="stylesheet" href="style.css?v=20261222a" />
   <style>
     .ludo-players-bar {
       display: grid;
-      grid-template-columns: repeat(2, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 6px;
+      width: 100%;
+      flex-shrink: 0;
     }
+    .board-column {
+      gap: 8px;
+    }
+    .board-wrap {
+      flex: 0 0 auto;
+    }
+    .ludo-players-bar.count-2 { grid-template-columns: repeat(2, 1fr); }
+    .ludo-players-bar.count-3 { grid-template-columns: repeat(3, 1fr); }
     .ludo-pcard {
       display: flex;
+      flex-direction: column;
       align-items: center;
-      justify-content: space-between;
-      padding: 8px 10px;
-      border-radius: 10px;
-      border: 1.5px solid var(--panel-border, #c8b391);
-      background: var(--panel-bg-soft, rgba(255,255,255,0.08));
-      font-size: 13px;
+      gap: 4px;
+      padding: 8px 6px;
+      border-radius: 12px;
+      border: 1.5px solid rgba(255,255,255,0.12);
+      background: rgba(16, 22, 42, 0.55);
+      color: #f3f4f6;
+      font-size: 12px;
+      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+    }
+    body[data-theme="ink"] .ludo-pcard {
+      background: rgba(255,255,255,0.75);
+      color: #2b241d;
+      border-color: rgba(0,0,0,0.12);
     }
     .ludo-pcard.active {
-      border-color: #f0b429;
-      box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.35);
+      border-color: #facc15;
+      box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.38), 0 6px 16px rgba(0,0,0,0.28);
+      transform: translateY(-2px);
     }
-    .ludo-pdot {
-      display: inline-block;
-      width: 11px;
-      height: 11px;
+    .ludo-avatar {
+      width: 34px;
+      height: 34px;
       border-radius: 50%;
-      margin-right: 6px;
-    }
-    .dice-box {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px;
-      border-radius: 12px;
-      background: rgba(0,0,0,0.12);
-      border: 1px solid var(--panel-border, #c8b391);
-    }
-    .dice-face {
-      width: 56px;
-      height: 56px;
-      border-radius: 12px;
-      background: #fffdf8;
-      color: #261b12;
-      font-size: 30px;
-      font-weight: 800;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 4px 10px rgba(0,0,0,0.22);
+      font-size: 15px;
+      font-weight: 800;
+      color: #fff;
+      border: 2.5px solid #fff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+      position: relative;
+    }
+    .ludo-role-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.16);
+      white-space: nowrap;
+    }
+    body[data-theme="ink"] .ludo-role-tag {
+      background: rgba(0,0,0,0.08);
+    }
+    .ludo-dots {
+      display: flex;
+      gap: 4px;
+      margin-top: 1px;
+    }
+    .ludo-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      border: 1.5px solid currentColor;
+      opacity: 0.45;
+    }
+    .ludo-dot.done {
+      background: currentColor;
+      opacity: 1;
+      box-shadow: 0 0 6px currentColor;
+    }
+    .ludo-bottom-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      margin-top: 10px;
+      padding: 10px 16px;
+      border-radius: 14px;
+      background: rgba(16, 22, 42, 0.58);
+      border: 1px solid rgba(255,255,255,0.12);
+      width: 100%;
+    }
+    body[data-theme="ink"] .ludo-bottom-bar {
+      background: rgba(255,255,255,0.8);
+      border-color: rgba(0,0,0,0.1);
+    }
+    .dice-stage {
+      width: 52px;
+      height: 52px;
+      border-radius: 12px;
+      background: linear-gradient(145deg, #ffffff, #e8ecf4);
+      color: #182033;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-rows: repeat(3, 1fr);
+      padding: 7px;
+      gap: 2px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.32), inset 0 2px 3px rgba(255,255,255,0.9);
+      border: 1.5px solid #cbd5e1;
       flex-shrink: 0;
+      transition: transform 0.14s ease;
+    }
+    .dice-stage.rolling {
+      animation: diceShake 0.14s infinite linear;
+    }
+    @keyframes diceShake {
+      0% { transform: rotate(-10deg) scale(1.06); }
+      50% { transform: rotate(10deg) scale(0.95); }
+      100% { transform: rotate(-10deg) scale(1.06); }
+    }
+    .pip {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      background: transparent;
+    }
+    .pip.on {
+      background: #1e293b;
+      box-shadow: inset 0 1px 1px rgba(0,0,0,0.5);
+    }
+    .pip.on.red-pip {
+      background: #dc2626;
+    }
+    .ludo-roll-btn {
+      padding: 11px 28px;
+      border-radius: 999px;
+      border: none;
+      background: linear-gradient(180deg, #fde047, #eab308);
+      color: #1f1706;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(234, 179, 8, 0.42);
+      transition: transform 0.12s, filter 0.12s, opacity 0.15s;
+    }
+    .ludo-roll-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      filter: brightness(1.05);
+    }
+    .ludo-roll-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+    .ludo-roll-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+    .ludo-turn-hint {
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+      min-width: 110px;
+      text-align: center;
+    }
+    body[data-theme="ink"] .ludo-turn-hint { color: #332920; }
+    .seat-list {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      margin: 8px 0;
+    }
+    .seat-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .seat-chip-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    @media (max-width: 600px) {
+      .ludo-players-bar { grid-template-columns: repeat(2, 1fr); }
+      .ludo-bottom-bar { flex-wrap: wrap; gap: 8px; }
     }
   </style>
 </head>
-<body data-theme="wood">
+<body data-theme="night">
   <div class="app-shell">
     <nav class="game-hub-bar" aria-label="棋类切换">
       <div class="hub-brand">🏛️ 弈境棋院 · 六棋合集</div>
@@ -75,10 +216,10 @@
 
     <header class="topbar">
       <div class="brand">
-        <div class="brand-seal" style="background:linear-gradient(145deg,#2f6f9f,#163854)">✈</div>
+        <div class="brand-seal" style="background:linear-gradient(145deg,#3b82f6,#1d4ed8)">✈</div>
         <div>
           <div class="brand-title">经典飞行棋</div>
-          <div class="brand-sub">2 / 3 / 4 人对战 · 起飞 / 撞子回巢 / 精确进终点</div>
+          <div class="brand-sub">2~4 人好友联机 / 人机 · 同色跳格 · 超级飞跃航线</div>
         </div>
       </div>
 
@@ -90,9 +231,9 @@
 
       <div class="topbar-tools">
         <div class="theme-switcher">
-          <button class="theme-btn active" data-theme="wood">花梨木</button>
+          <button class="theme-btn" data-theme="wood">花梨木</button>
           <button class="theme-btn" data-theme="ink">宣纸</button>
-          <button class="theme-btn" data-theme="night">夜香</button>
+          <button class="theme-btn active" data-theme="night">星夜</button>
         </div>
         <button class="icon-btn" id="btn-sound">🔊 音效</button>
         <button class="icon-btn" id="btn-rules">📖 规则</button>
@@ -103,11 +244,12 @@
       <section class="board-stage">
         <div class="board-column">
           <div class="ludo-players-bar" id="players-bar"></div>
+
           <div class="board-wrap">
-            <canvas id="board-canvas" aria-label="飞行棋棋盘"></canvas>
+            <canvas id="board-canvas" aria-label="中国经典飞行棋棋盘"></canvas>
             <div class="stamp-overlay"><div class="stamp-badge" id="stamp-badge"></div></div>
             <div class="gameover-card" id="gameover-card">
-              <div class="gameover-title" id="gameover-title">红方获胜！</div>
+              <div class="gameover-title" id="gameover-title">狗运！</div>
               <div class="gameover-desc" id="gameover-desc">四架飞机全部抵达终点！</div>
               <div class="gameover-actions">
                 <button class="action-btn primary" id="btn-gameover-primary">再来一局</button>
@@ -115,44 +257,56 @@
               </div>
             </div>
           </div>
+
+          <div class="ludo-bottom-bar">
+            <div class="dice-stage" id="dice-face" aria-label="骰子点数"></div>
+            <div class="ludo-turn-hint" id="turn-label">轮到蓝方掷骰子</div>
+            <button class="ludo-roll-btn" id="btn-roll">🎲 掷骰子</button>
+          </div>
         </div>
       </section>
 
       <aside class="side-panel">
-        <!-- 骰子面板 -->
-        <div class="panel-card">
-          <div class="card-header"><span class="card-title">🎲 掷骰起飞</span><span class="card-subtitle" id="turn-label">红方回合</span></div>
-          <div class="dice-box">
-            <div class="dice-face" id="dice-face">🎲</div>
-            <button class="action-btn primary" id="btn-roll" style="flex:1; padding:12px; font-size:15px;">掷骰子</button>
-          </div>
-        </div>
-
-        <!-- 人数与模式设置 -->
+        <!-- 人机/同屏设置 -->
         <div class="panel-card" id="card-ai-settings">
-          <div class="card-header"><span class="card-title">⚙️ 对局人数</span></div>
+          <div class="card-header"><span class="card-title">⚙️ 对局设置</span></div>
           <div class="setting-row" style="margin-top:0;">
-            <span>总人数</span>
+            <span>对局人数</span>
             <div class="pill-group" id="player-count-picker">
               <button class="pill-opt" data-count="2">2 人</button>
               <button class="pill-opt" data-count="3">3 人</button>
               <button class="pill-opt active" data-count="4">4 人</button>
             </div>
           </div>
+          <div class="setting-row">
+            <span>起飞点数</span>
+            <div class="pill-group" id="takeoff-rule-picker">
+              <button class="pill-opt active" data-takeoff="56">5 / 6 起飞</button>
+              <button class="pill-opt" data-takeoff="6">仅 6 起飞</button>
+            </div>
+          </div>
         </div>
 
-        <!-- 好友联机面板 -->
+        <!-- 2~4 人好友联机面板 -->
         <div class="panel-card hidden" id="card-online-panel">
           <div id="online-lobby">
             <div class="card-header">
-              <span class="card-title">🌐 飞行棋好友联机</span>
+              <span class="card-title">🌐 飞行棋 2~4 人好友联机</span>
               <span class="card-subtitle">免注册 · 链接直进</span>
             </div>
             <div class="setting-row" style="margin-top:0;">
               <span>我的昵称</span>
               <input type="text" class="online-input" id="online-nickname" maxlength="10" placeholder="输入昵称" />
             </div>
-            <button class="action-btn primary online-full-btn" id="btn-online-create">🏠 创建联机房间</button>
+            <div class="setting-row">
+              <span>房间人数</span>
+              <div class="pill-group" id="online-count-picker">
+                <button class="pill-opt" data-count="2">2 人</button>
+                <button class="pill-opt" data-count="3">3 人</button>
+                <button class="pill-opt active" data-count="4">4 人</button>
+              </div>
+            </div>
+            <button class="action-btn primary online-full-btn" id="btn-online-create">🏠 创建 4 人联机房间</button>
             <div class="online-divider"><span>或输入好友房间号</span></div>
             <div class="online-join-row">
               <input type="text" class="online-input room-code-input" id="online-room-input" maxlength="8" placeholder="6位房间号" />
@@ -166,18 +320,24 @@
                 <div class="card-subtitle">房间号</div>
                 <div class="online-room-code" id="online-code-display">------</div>
               </div>
-              <span class="online-status-pill waiting" id="online-status-pill">连接中…</span>
+              <span class="online-status-pill waiting" id="online-status-pill">🟡 连接中…</span>
             </div>
+            <div class="seat-list" id="online-seat-list"></div>
             <div class="online-room-btns">
               <button class="action-btn primary" id="btn-online-copy">📋 复制邀请链接</button>
               <button class="action-btn danger" id="btn-online-leave">退出房间</button>
+            </div>
+            <button class="action-btn online-full-btn hidden" id="btn-online-fill-ai" style="margin-top:8px;">🤖 空位用 AI 补齐并开局</button>
+            <div class="online-chat-section">
+              <div class="card-subtitle" style="margin-bottom:5px;">快捷喊话</div>
+              <div class="quick-chat-grid" id="online-quick-chat"></div>
             </div>
           </div>
         </div>
 
         <div class="coach-box">
           <span class="coach-icon">🧭</span>
-          <div class="coach-text" id="coach-text">点击「掷骰子」开始！掷到 6 可从停机坪起飞并奖励再掷一次。</div>
+          <div class="coach-text" id="coach-text">经典中国飞行棋！掷到 5 或 6 可起飞，踩同色格自动跳 4 步，踩飞跃格直飞对岸！</div>
         </div>
 
         <div class="panel-card">
@@ -202,21 +362,22 @@
   <div class="modal-backdrop" id="rules-modal">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 class="modal-title">飞行棋规则速查</h3>
+        <h3 class="modal-title">中国经典飞行棋规则速查</h3>
         <button class="modal-close" data-close="rules-modal">×</button>
       </div>
       <div class="modal-body">
-        <div class="rule-item">• <strong>人数支持</strong>：支持 2 人、3 人、4 人对局；人机模式下 1 号位（红方）为你，其余席位为 AI。</div>
-        <div class="rule-item">• <strong>起飞与连掷</strong>：掷到 <strong>6</strong> 点可将停机坪内的飞机起飞至起点，并且<strong>再奖励掷一次骰子</strong>。</div>
-        <div class="rule-item">• <strong>撞子回巢</strong>：在外圈航道停留在对手飞机所在格时，会把对手飞机直接撞回停机坪。</div>
-        <div class="rule-item">• <strong>精确进终点</strong>：绕行一圈进入己方彩色跑道后，需恰好步数抵达终点；超出步数则按多余步数弹回。</div>
-        <div class="rule-item">• <strong>获胜条件</strong>：率先将己方全部 4 架飞机送入终点的一方获胜。</div>
+        <div class="rule-item">• <strong>2~4 人对战</strong>：支持 2/3/4 人人机、同屏，也支持 <strong>2~4 名好友同房联机</strong>（人未齐时房主还可一键 AI 补位开局）。</div>
+        <div class="rule-item">• <strong>起飞与奖励连掷</strong>：默认掷到 <strong>5 或 6</strong> 可从停机坪移至起飞三角格（可切换仅 6 起飞）；掷到 <strong>6</strong> 奖励再掷一次（连续 3 次 6 取消本步并换下一位）。</div>
+        <div class="rule-item">• <strong>同色连跳（+4 格）</strong>：在外圈停在己方颜色格子上（终点拐弯格除外），自动向前跳跃 4 格至下一个同色格！</div>
+        <div class="rule-item">• <strong>超级飞跃航线（+12 格）</strong>：停在带 <strong>&gt;&gt;</strong> 虚线航线的己方飞跃起点（第 18 步，或从第 14 步同色跳上来），直接沿航线飞跃至对岸，并把挡在航线交叉白圆点上的对手飞机撞回停机坪！</div>
+        <div class="rule-item">• <strong>撞子回巢与精确终点</strong>：落点有敌方飞机时将其全部撞回停机坪；进入己方彩色终点跑道后，超出步数按多余步数弹回，率先 4 架全部抵达终点即获胜！</div>
       </div>
     </div>
   </div>
 
-  <script src="src/sound.js?v=20261221b"></script>
-  <script src="src/online.js?v=20261221b"></script>
-  <script src="src/ludo.js?v=20261221b"></script>
+  <script src="src/vfx.js?v=20261222b"></script>
+  <script src="src/sound.js?v=20261222b"></script>
+  <script src="src/online.js?v=20261222b"></script>
+  <script src="src/ludo.js?v=20261222b"></script>
 </body>
 </html>

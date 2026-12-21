@@ -471,7 +471,7 @@
       this.Online = root.XiangqiOnline || null;
 
       const prefs = this._loadJSON('go_prefs_v1', {});
-      this.theme = prefs.theme || 'wood';
+      this.theme = (root.BoardHubTheme ? root.BoardHubTheme.get(prefs.theme || 'wood') : (prefs.theme || 'wood'));
       this.soundEnabled = prefs.soundEnabled !== false;
       this.aiLevel = prefs.aiLevel || 2;
       this.boardSize = prefs.boardSize || 9;
@@ -711,6 +711,7 @@
 
     setTheme(t, skipSave) {
       this.theme = t;
+      if (root.BoardHubTheme) root.BoardHubTheme.set(t);
       document.body.setAttribute('data-theme', t);
       document.querySelectorAll('.theme-btn').forEach((b) => b.classList.toggle('active', b.dataset.theme === t));
       this.bgDirty = true; this.render();

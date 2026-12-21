@@ -505,7 +505,7 @@
       showStamp(res.winner === -1 ? '和棋' : '终局');
       $('gameover-title').textContent = title;
       $('gameover-desc').textContent = res.text;
-      $('gameover-card').classList.add('show');
+      $('gameover-card').classList.add('visible');
       playSound(res.winner === 0 ? 'win' : 'lose');
       setCoach(res.text);
     } else if (captured) {
@@ -581,7 +581,7 @@
     legalMoves = [];
     lastAction = null;
     hintAction = null;
-    $('gameover-card').classList.remove('show');
+    $('gameover-card').classList.remove('visible');
     setCoach('开局全盘盖着！点击任意暗子翻开，第一枚翻出的颜色即为你的阵营。');
     render();
   }
@@ -640,7 +640,7 @@
   });
   $('btn-new').addEventListener('click', resetGame);
   $('btn-gameover-primary').addEventListener('click', resetGame);
-  $('btn-gameover-close').addEventListener('click', () => $('gameover-card').classList.remove('show'));
+  $('btn-gameover-close').addEventListener('click', () => $('gameover-card').classList.remove('visible'));
 
   $('btn-hint').addEventListener('click', () => {
     if (mode === 'online') { setCoach('联机模式已禁用军师支招。'); return; }
@@ -661,7 +661,7 @@
     selectedIdx = -1;
     legalMoves = [];
     hintAction = null;
-    $('gameover-card').classList.remove('show');
+    $('gameover-card').classList.remove('visible');
     render();
   });
 
@@ -670,25 +670,29 @@
     showStamp('认输');
     $('gameover-title').textContent = '认输';
     $('gameover-desc').textContent = '已主动认输，再来一局试试手气！';
-    $('gameover-card').classList.add('show');
+    $('gameover-card').classList.add('visible');
     playSound('lose');
   });
 
   // 好友联机完整接入（建房 / 加入 / 复制邀请链接 / URL 自动进房）
   function joinOnlineRoom(code, isHost) {
-    if (!root.XiangqiOnline) { setCoach('联机模块未加载。'); return; }
+    if (!root.XiangqiOnline || !root.XiangqiOnline.XiangqiOnlineClient) { setCoach('联机模块未加载。'); return; }
     onlineRoomCode = code;
     myOnlineTurn = isHost ? 0 : 1;
     $('online-lobby').classList.add('hidden');
     $('online-room-box').classList.remove('hidden');
     $('online-code-display').textContent = code;
     $('online-status-pill').textContent = '连接中…';
-    onlineClient = root.XiangqiOnline.createClient({
-      roomCode: code,
-      onStatus: (st) => {
+    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
+    onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
+      onState: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? '已连线' : st;
+        $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
+        $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
+        if (onlineConnected && isHost) {
+          onlineClient.send({ type: 'init', board: state });
+        }
       },
       onMessage: (msg) => {
         if (!msg) return;
@@ -700,11 +704,7 @@
         }
       },
     });
-    if (isHost) {
-      setTimeout(() => {
-        if (onlineClient && onlineConnected) onlineClient.send({ type: 'init', board: state });
-      }, 600);
-    }
+    onlineClient.connectRoom(code, isHost ? 'host' : 'guest');
   }
 
   $('btn-online-create').addEventListener('click', () => {
@@ -756,7 +756,7 @@
   });
 
   $('btn-online-leave').addEventListener('click', () => {
-    if (onlineClient && onlineClient.close) onlineClient.close();
+    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect();
     onlineClient = null;
     onlineRoomCode = null;
     onlineConnected = false;

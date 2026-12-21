@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>弈境棋院 · 飞行棋</title>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    .ludo-players-bar {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ludo-pcard {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1.5px solid var(--panel-border, #c8b391);
+      background: var(--panel-bg-soft, rgba(255,255,255,0.08));
+      font-size: 13px;
+    }
+    .ludo-pcard.active {
+      border-color: #f0b429;
+      box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.35);
+    }
+    .ludo-pdot {
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      margin-right: 6px;
+    }
+    .dice-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(0,0,0,0.12);
+      border: 1px solid var(--panel-border, #c8b391);
+    }
+    .dice-face {
+      width: 56px;
+      height: 56px;
+      border-radius: 12px;
+      background: #fffdf8;
+      color: #261b12;
+      font-size: 30px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.22);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body data-theme="wood">
+  <div class="app-shell">
+    <nav class="game-hub-bar" aria-label="棋类切换">
+      <div class="hub-brand">🏛️ 弈境棋院 · 六棋合集</div>
+      <div class="hub-links">
+        <a class="hub-link" href="index.html">帥 中国象棋</a>
+        <a class="hub-link" href="darkchess.html">🎴 暗棋</a>
+        <a class="hub-link" href="gomoku.html">⚫ 五子棋</a>
+        <a class="hub-link" href="go.html">⚪ 围棋</a>
+        <a class="hub-link" href="chess.html">♞ 国际象棋</a>
+        <a class="hub-link active" href="ludo.html">✈️ 飞行棋</a>
+      </div>
+    </nav>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-seal" style="background:linear-gradient(145deg,#2f6f9f,#163854)">✈</div>
+        <div>
+          <div class="brand-title">经典飞行棋</div>
+          <div class="brand-sub">2 / 3 / 4 人对战 · 起飞 / 撞子回巢 / 精确进终点</div>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist">
+        <button class="mode-tab active" data-mode="ai">人机对弈</button>
+        <button class="mode-tab" data-mode="online">好友联机 <span class="online-dot hidden" id="nav-online-dot"></span></button>
+        <button class="mode-tab" data-mode="pvp">同屏多人</button>
+      </nav>
+
+      <div class="topbar-tools">
+        <div class="theme-switcher">
+          <button class="theme-btn active" data-theme="wood">花梨木</button>
+          <button class="theme-btn" data-theme="ink">宣纸</button>
+          <button class="theme-btn" data-theme="night">夜香</button>
+        </div>
+        <button class="icon-btn" id="btn-sound">🔊 音效</button>
+        <button class="icon-btn" id="btn-rules">📖 规则</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="board-stage">
+        <div class="board-column">
+          <div class="ludo-players-bar" id="players-bar"></div>
+          <div class="board-wrap">
+            <canvas id="board-canvas" aria-label="飞行棋棋盘"></canvas>
+            <div class="stamp-overlay"><div class="stamp-badge" id="stamp-badge"></div></div>
+            <div class="gameover-card" id="gameover-card">
+              <div class="gameover-title" id="gameover-title">红方获胜！</div>
+              <div class="gameover-desc" id="gameover-desc">四架飞机全部抵达终点！</div>
+              <div class="gameover-actions">
+                <button class="action-btn primary" id="btn-gameover-primary">再来一局</button>
+                <button class="action-btn" id="btn-gameover-close">查看终局</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-panel">
+        <!-- 骰子面板 -->
+        <div class="panel-card">
+          <div class="card-header"><span class="card-title">🎲 掷骰起飞</span><span class="card-subtitle" id="turn-label">红方回合</span></div>
+          <div class="dice-box">
+            <div class="dice-face" id="dice-face">🎲</div>
+            <button class="action-btn primary" id="btn-roll" style="flex:1; padding:12px; font-size:15px;">掷骰子</button>
+          </div>
+        </div>
+
+        <!-- 人数与模式设置 -->
+        <div class="panel-card" id="card-ai-settings">
+          <div class="card-header"><span class="card-title">⚙️ 对局人数</span></div>
+          <div class="setting-row" style="margin-top:0;">
+            <span>总人数</span>
+            <div class="pill-group" id="player-count-picker">
+              <button class="pill-opt" data-count="2">2 人</button>
+              <button class="pill-opt" data-count="3">3 人</button>
+              <button class="pill-opt active" data-count="4">4 人</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 好友联机面板 -->
+        <div class="panel-card hidden" id="card-online-panel">
+          <div id="online-lobby">
+            <div class="card-header">
+              <span class="card-title">🌐 飞行棋好友联机</span>
+              <span class="card-subtitle">免注册 · 链接直进</span>
+            </div>
+            <div class="setting-row" style="margin-top:0;">
+              <span>我的昵称</span>
+              <input type="text" class="online-input" id="online-nickname" maxlength="10" placeholder="输入昵称" />
+            </div>
+            <button class="action-btn primary online-full-btn" id="btn-online-create">🏠 创建联机房间</button>
+            <div class="online-divider"><span>或输入好友房间号</span></div>
+            <div class="online-join-row">
+              <input type="text" class="online-input room-code-input" id="online-room-input" maxlength="8" placeholder="6位房间号" />
+              <button class="action-btn" id="btn-online-join">🚪 加入</button>
+            </div>
+          </div>
+
+          <div id="online-room-box" class="hidden">
+            <div class="online-room-top">
+              <div>
+                <div class="card-subtitle">房间号</div>
+                <div class="online-room-code" id="online-code-display">------</div>
+              </div>
+              <span class="online-status-pill waiting" id="online-status-pill">连接中…</span>
+            </div>
+            <div class="online-room-btns">
+              <button class="action-btn primary" id="btn-online-copy">📋 复制邀请链接</button>
+              <button class="action-btn danger" id="btn-online-leave">退出房间</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="coach-box">
+          <span class="coach-icon">🧭</span>
+          <div class="coach-text" id="coach-text">点击「掷骰子」开始！掷到 6 可从停机坪起飞并奖励再掷一次。</div>
+        </div>
+
+        <div class="panel-card">
+          <div class="action-grid">
+            <button class="action-btn" id="btn-new">🔄 新开一局</button>
+            <button class="action-btn danger" id="btn-resign">🏳️ 重置本局</button>
+          </div>
+        </div>
+
+        <div class="panel-card history-card">
+          <div class="card-header">
+            <span class="card-title">📜 飞行记录</span>
+            <span class="card-subtitle" id="move-count-label">共 0 步</span>
+          </div>
+          <div class="move-list" id="move-list"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 规则弹窗 -->
+  <div class="modal-backdrop" id="rules-modal">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title">飞行棋规则速查</h3>
+        <button class="modal-close" data-close="rules-modal">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="rule-item">• <strong>人数支持</strong>：支持 2 人、3 人、4 人对局；人机模式下 1 号位（红方）为你，其余席位为 AI。</div>
+        <div class="rule-item">• <strong>起飞与连掷</strong>：掷到 <strong>6</strong> 点可将停机坪内的飞机起飞至起点，并且<strong>再奖励掷一次骰子</strong>。</div>
+        <div class="rule-item">• <strong>撞子回巢</strong>：在外圈航道停留在对手飞机所在格时，会把对手飞机直接撞回停机坪。</div>
+        <div class="rule-item">• <strong>精确进终点</strong>：绕行一圈进入己方彩色跑道后，需恰好步数抵达终点；超出步数则按多余步数弹回。</div>
+        <div class="rule-item">• <strong>获胜条件</strong>：率先将己方全部 4 架飞机送入终点的一方获胜。</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="src/sound.js"></script>
+  <script src="src/online.js"></script>
+  <script src="src/ludo.js"></script>
+</body>
+</html>

@@ -672,11 +672,11 @@
   function showGameOver(title, desc) {
     $('gameover-title').textContent = title;
     $('gameover-desc').textContent = desc;
-    $('gameover-card').classList.add('show');
+    $('gameover-card').classList.add('visible');
   }
 
   function hideGameOver() {
-    $('gameover-card').classList.remove('show');
+    $('gameover-card').classList.remove('visible');
   }
 
   function resizeAndDraw() {
@@ -1090,7 +1090,7 @@
   });
 
   function setupOnlineRoom(roomCode, isHost) {
-    if (!root.XiangqiOnline) {
+    if (!root.XiangqiOnline || !root.XiangqiOnline.XiangqiOnlineClient) {
       setCoach('联机模块未加载，请检查 src/online.js。');
       return;
     }
@@ -1101,11 +1101,11 @@
     $('online-code-display').textContent = roomCode;
     $('online-status-pill').textContent = '连接中…';
 
-    onlineClient = root.XiangqiOnline.createClient({
-      roomCode,
-      onStatus: (st) => {
+    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect(true);
+    onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
+      onState: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? '已连线' : st;
+        $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
       },
@@ -1117,6 +1117,7 @@
         }
       },
     });
+    onlineClient.connectRoom(roomCode, isHost ? 'host' : 'guest');
     resetGame(false);
   }
 
@@ -1132,7 +1133,7 @@
     setupOnlineRoom(code, false);
   });
   $('btn-online-leave').addEventListener('click', () => {
-    if (onlineClient && onlineClient.close) onlineClient.close();
+    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect();
     onlineClient = null;
     onlineConnected = false;
     $('online-room-box').classList.add('hidden');

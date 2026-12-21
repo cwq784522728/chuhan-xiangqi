@@ -245,6 +245,16 @@
     drawBoard(size);
   }
 
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
   function drawBoard(size) {
     const t = THEMES[theme] || THEMES.wood;
     const cell = size / 15;
@@ -252,51 +262,97 @@
     ctx.fillStyle = t.bg;
     ctx.fillRect(0, 0, size, size);
 
-    // 四个停机坪底色
+    // 四个圆角停机坪 + 内白底 + 停机位圆垫
     const zones = [[0,0,0],[0,9,1],[9,9,2],[9,0,3]];
     for (const [r, c, pid] of zones) {
-      ctx.fillStyle = PLAYERS[pid].light;
-      ctx.fillRect(c * cell, r * cell, 6 * cell, 6 * cell);
-      ctx.strokeStyle = PLAYERS[pid].color;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(c * cell + 2, r * cell + 2, 6 * cell - 4, 6 * cell - 4);
+      const p = PLAYERS[pid];
+      const zx = c * cell + 3, zy = r * cell + 3, zw = 6 * cell - 6, zh = 6 * cell - 6;
+      ctx.fillStyle = p.color;
+      roundRect(zx, zy, zw, zh, cell * 0.45);
+      ctx.fill();
+      ctx.fillStyle = '#fffdf8';
+      roundRect(zx + cell * 0.55, zy + cell * 0.55, zw - cell * 1.1, zh - cell * 1.1, cell * 0.35);
+      ctx.fill();
+      ctx.fillStyle = p.light;
+      for (const [hr, hc] of HANGAR_COORDS[pid]) {
+        ctx.beginPath();
+        ctx.arc((hc + 0.5) * cell, (hr + 0.5) * cell, cell * 0.52, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.fillStyle = p.color;
+      ctx.font = `700 ${Math.round(cell * 0.36)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(p.name, (c + 3) * cell, (r + 5.72) * cell);
     }
 
-    // 外圈航道
+    // 外圈航道（圆角格 + 起点星标）
     for (let i = 0; i < TRACK_LEN; i++) {
       const [r, c] = TRACK_COORDS[i];
-      ctx.fillStyle = t.cell;
       const startOwner = PLAYERS.find((p) => p.startOffset === i);
-      if (startOwner) ctx.fillStyle = startOwner.light;
-      ctx.fillRect(c * cell, r * cell, cell, cell);
-      ctx.strokeStyle = t.line;
+      ctx.fillStyle = startOwner ? startOwner.color : t.cell;
+      roundRect(c * cell + 1.5, r * cell + 1.5, cell - 3, cell - 3, cell * 0.18);
+      ctx.fill();
+      ctx.strokeStyle = startOwner ? '#fffdf8' : t.line;
       ctx.lineWidth = 1;
-      ctx.strokeRect(c * cell, r * cell, cell, cell);
+      ctx.stroke();
+      if (startOwner) {
+        ctx.fillStyle = '#fffdf8';
+        ctx.font = `700 ${Math.round(cell * 0.46)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('★', (c + 0.5) * cell, (r + 0.52) * cell);
+      }
     }
 
     // 彩色回家跑道
     for (let pid = 0; pid < 4; pid++) {
+      const p = PLAYERS[pid];
       for (const [r, c] of HOME_COORDS[pid]) {
-        ctx.fillStyle = PLAYERS[pid].light;
-        ctx.fillRect(c * cell, r * cell, cell, cell);
-        ctx.strokeStyle = PLAYERS[pid].color;
+        ctx.fillStyle = p.color;
+        roundRect(c * cell + 1.5, r * cell + 1.5, cell - 3, cell - 3, cell * 0.18);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(c * cell, r * cell, cell, cell);
+        ctx.stroke();
       }
     }
 
-    // 中心终点
+    // 四色三角拼接中心终点
+    const cx0 = 7.5 * cell, cy0 = 7.5 * cell;
+    const xL = 6 * cell, xR = 9 * cell, yT = 6 * cell, yB = 9 * cell;
+    const tris = [
+      { pts: [[xL, yT], [cx0, cy0], [xL, yB]], color: PLAYERS[0].color }, // 红左
+      { pts: [[xL, yT], [xR, yT], [cx0, cy0]], color: PLAYERS[1].color }, // 黄上
+      { pts: [[xR, yT], [xR, yB], [cx0, cy0]], color: PLAYERS[2].color }, // 蓝右
+      { pts: [[xL, yB], [cx0, cy0], [xR, yB]], color: PLAYERS[3].color }, // 绿下
+    ];
+    for (const tr of tris) {
+      ctx.beginPath();
+      ctx.moveTo(tr.pts[0][0], tr.pts[0][1]);
+      ctx.lineTo(tr.pts[1][0], tr.pts[1][1]);
+      ctx.lineTo(tr.pts[2][0], tr.pts[2][1]);
+      ctx.closePath();
+      ctx.fillStyle = tr.color;
+      ctx.fill();
+      ctx.strokeStyle = '#fffdf8';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(cx0, cy0, cell * 0.52, 0, Math.PI * 2);
     ctx.fillStyle = '#fffdf8';
-    ctx.fillRect(6 * cell, 6 * cell, 3 * cell, 3 * cell);
-    ctx.strokeStyle = t.line;
-    ctx.strokeRect(6 * cell, 6 * cell, 3 * cell, 3 * cell);
-    ctx.fillStyle = '#6b4c2e';
-    ctx.font = `700 ${Math.round(cell * 0.52)}px sans-serif`;
+    ctx.fill();
+    ctx.fillStyle = '#3a2a1c';
+    ctx.font = `700 ${Math.round(cell * 0.34)}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('终点', 7.5 * cell, 7.5 * cell);
+    ctx.fillText('终点', cx0, cy0 + 1);
 
-    // 绘制飞机棋子
+    // 绘制飞机棋子（带阴影、编号与高亮光环）
     const cur = currentPlayerId(state);
     const movable = (state.phase === 'move' && state.lastRoll) ? getMovablePlanes(state, cur, state.lastRoll) : [];
     for (const pid of state.activeIds) {
@@ -305,17 +361,33 @@
         const [r, c] = planeGridCoord(pid, i);
         const cx = (c + 0.5) * cell;
         const cy = (r + 0.5) * cell;
-        const rad = cell * 0.34;
+        const rad = cell * 0.36;
         const canPick = pid === cur && state.phase === 'move' && movable.includes(i);
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.28)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 2;
         ctx.beginPath();
-        ctx.arc(cx, cy, canPick ? rad * 1.15 : rad, 0, Math.PI * 2);
+        ctx.arc(cx, cy, canPick ? rad * 1.16 : rad, 0, Math.PI * 2);
         ctx.fillStyle = p.color;
         ctx.fill();
-        ctx.lineWidth = canPick ? 3 : 2;
-        ctx.strokeStyle = canPick ? '#ffd94a' : '#fffdf8';
+        ctx.restore();
+
+        ctx.lineWidth = canPick ? 3.5 : 2;
+        ctx.strokeStyle = canPick ? '#ffe047' : '#fffdf8';
         ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad * 0.72, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
         ctx.fillStyle = '#fff';
         ctx.font = `700 ${Math.round(cell * 0.34)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
         ctx.fillText('✈', cx, cy + 1);
       }
     }
@@ -379,10 +451,19 @@
     addLog(msg);
 
     if (res.finished) {
-      $('gameover-title').textContent = `${PLAYERS[pid].name}获胜！`;
+      const iWon = (mode === 'online' ? pid === myOnlineId : pid === state.activeIds[0]);
+      const badgeText = iWon ? '狗运' : '菜逼';
+      const stampEl = $('stamp-badge');
+      if (stampEl) {
+        stampEl.textContent = badgeText;
+        stampEl.classList.remove('show');
+        void stampEl.offsetWidth;
+        stampEl.classList.add('show');
+      }
+      $('gameover-title').textContent = `${badgeText}！（${PLAYERS[pid].name}获胜）`;
       $('gameover-desc').textContent = '四架飞机全部顺利抵达终点！';
       $('gameover-card').classList.add('visible');
-      playSound('win');
+      playSound(iWon ? 'win' : 'lose');
       setCoach(`${PLAYERS[pid].name}率先全部到终点，赢得胜利！`);
     } else if (roll === 6) {
       setCoach(`${PLAYERS[pid].name} 掷出 6，奖励再掷一次！`);
@@ -506,15 +587,29 @@
     onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
       onState: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
+        $('online-status-pill').textContent = onlineConnected ? (isHost ? '已建房，等好友…' : '已连线，握手…') : (st === 'reconnecting' ? '重连中…' : '连接中…');
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
+        if (onlineConnected && !isHost) onlineClient.send({ type: 'hello' });
         render();
       },
       onMessage: (msg) => {
         if (!msg) return;
-        if (msg.type === 'roll') doRoll(msg.roll, true);
-        else if (msg.type === 'move') doMove(msg.planeIdx, true);
+        if (msg.type === 'hello' && isHost) {
+          onlineClient.send({ type: 'welcome' });
+          $('online-status-pill').textContent = '好友已进房！';
+          setCoach('🎉 好友已进房！轮到红方（房主）掷骰子。');
+        } else if (msg.type === 'welcome' && !isHost) {
+          $('online-status-pill').textContent = '好友已就绪！';
+          setCoach('🎉 已连线房主！等待红方掷骰子。');
+        } else if (msg.type === 'leave') {
+          $('online-status-pill').textContent = '好友已退出';
+          setCoach('⚠️ 好友已退出房间。');
+        } else if (msg.type === 'roll') {
+          doRoll(msg.roll, true);
+        } else if (msg.type === 'move') {
+          doMove(msg.planeIdx, true);
+        }
       },
     });
     onlineClient.connectRoom(code, isHost ? 'host' : 'guest');
@@ -544,7 +639,10 @@
     }
   });
   $('btn-online-leave').addEventListener('click', () => {
-    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect();
+    if (onlineClient) {
+      if (onlineConnected && onlineClient.send) onlineClient.send({ type: 'leave' });
+      if (onlineClient.disconnect) onlineClient.disconnect();
+    }
     onlineClient = null;
     onlineRoomCode = null;
     onlineConnected = false;

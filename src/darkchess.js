@@ -501,12 +501,14 @@
 
     const res = getGameResult(state);
     if (res.over) {
-      const title = res.winner === -1 ? '平局和棋' : (res.winner === 0 ? '你赢了！' : '对方获胜');
-      showStamp(res.winner === -1 ? '和棋' : '终局');
+      const iWon = (mode === 'online' ? res.winner === myOnlineTurn : res.winner === 0);
+      const isDraw = res.winner === -1;
+      const title = isDraw ? '平局和棋' : (iWon ? '狗运！' : '菜逼！');
+      showStamp(isDraw ? '和棋' : (iWon ? '狗运' : '菜逼'));
       $('gameover-title').textContent = title;
       $('gameover-desc').textContent = res.text;
       $('gameover-card').classList.add('visible');
-      playSound(res.winner === 0 ? 'win' : 'lose');
+      playSound(isDraw ? 'hint' : (iWon ? 'win' : 'lose'));
       setCoach(res.text);
     } else if (captured) {
       setCoach(`吃掉了 ${captured.name}！轮到${state.turn === 0 ? '先手方' : '后手方'}。`);
@@ -687,18 +689,30 @@
     onlineClient = new root.XiangqiOnline.XiangqiOnlineClient({
       onState: (st) => {
         onlineConnected = st === 'connected';
-        $('online-status-pill').textContent = onlineConnected ? '已连线' : (st === 'reconnecting' ? '重连中…' : '连接中…');
+        $('online-status-pill').textContent = onlineConnected ? (isHost ? '已建房，等好友…' : '已连线，握手…') : (st === 'reconnecting' ? '重连中…' : '连接中…');
         $('online-status-pill').className = 'online-status-pill ' + (onlineConnected ? 'connected' : 'waiting');
         $('nav-online-dot').classList.toggle('hidden', !onlineConnected);
-        if (onlineConnected && isHost) {
-          onlineClient.send({ type: 'init', board: state });
+        if (onlineConnected && !isHost) {
+          onlineClient.send({ type: 'hello' });
         }
       },
       onMessage: (msg) => {
         if (!msg) return;
-        if (msg.type === 'init' && msg.board) {
+        if (msg.type === 'hello' && isHost) {
+          onlineClient.send({ type: 'init', board: state });
+          $('online-status-pill').textContent = '好友已进房！';
+          showStamp('好友进房');
+          setCoach('🎉 好友已进房，棋盘已同步，先手请翻子！');
+        } else if (msg.type === 'init' && msg.board) {
           state = cloneState(msg.board);
+          $('online-status-pill').textContent = '好友已就绪！';
+          showStamp('已入座');
+          setCoach('🎉 已连线房主，棋盘已同步！等待先手翻子。');
           render();
+        } else if (msg.type === 'leave') {
+          $('online-status-pill').textContent = '好友已退出';
+          showStamp('对手退出');
+          setCoach('⚠️ 好友已退出房间。');
         } else if (msg.type === 'action' && msg.action) {
           executeAction(msg.action, true);
         }
@@ -756,7 +770,10 @@
   });
 
   $('btn-online-leave').addEventListener('click', () => {
-    if (onlineClient && onlineClient.disconnect) onlineClient.disconnect();
+    if (onlineClient) {
+      if (onlineConnected && onlineClient.send) onlineClient.send({ type: 'leave' });
+      if (onlineClient.disconnect) onlineClient.disconnect();
+    }
     onlineClient = null;
     onlineRoomCode = null;
     onlineConnected = false;
